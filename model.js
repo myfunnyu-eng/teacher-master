@@ -37,6 +37,17 @@ export function covered(text, item) {
   return hit >= Math.min(2, words.length);
 }
 
+/** 엑셀 활동 평어가 최종 평어에 들어갔는지 대략 확인 (활동 평어의 핵심 낱말이 2개 이상 들어 있는지) */
+export function xlCovered(text, src) {
+  const t = String(text || '').replace(/\s/g, '');
+  const words = Array.from(new Set(String(src || '').replace(/[^가-힣A-Za-z0-9]/g, ' ').split(/\s+/)
+    .map(w => w.replace(/(하기|하며|하고|하여|해서|에서|으로|에게|을|를|이|가|의|에|와|과|은|는|로|도|함|했음|하였음|있음)$/, ''))
+    .filter(w => w.length >= 2 && !/^(알고|이해|자신|여러|가지|다양한|통해|활동|바르게|정확하게|정확히|생각|내용|방법|모습)$/.test(w))));
+  if (!words.length) return true;
+  const hit = words.filter(w => t.indexOf(w) >= 0).length;
+  return hit >= Math.min(2, words.length) && hit / words.length >= 0.08;
+}
+
 /** 이름 비교용 열쇠: 번호·공백·기호를 뺌 ("3번 김철수", "03 김철수", "김철수(3)" → "김철수") */
 export const nameKey = n => String(n || '').replace(/\d+\s*번/g, '').replace(/[^가-힣A-Za-z]/g, '');
 /** "3번 김철수", "03.김철수" → { no: 3, name: '김철수' } */
@@ -438,8 +449,9 @@ export function parseGradeSheets(sheets) {
     }
     local.forEach(x => cols.push({ subj: x.subj, label: x.label }));
     body.forEach(r => {
-      const items = local.map(x => ({ subj: x.subj, label: x.label, score: x.scoreC >= 0 ? r[x.scoreC] || '' : '', text: r[x.c] || '' })).filter(x => x.text);
-      if (items.length) students.push({ no: noC >= 0 ? r[noC] : '', name: r[nameC], items });
+      // 빈칸도 남김: AI가 그 활동(단원)을 교육과정·수행평가로 채워 쓰도록
+      const items = local.map(x => ({ subj: x.subj, label: x.label, score: x.scoreC >= 0 ? r[x.scoreC] || '' : '', text: r[x.c] || '' }));
+      if (items.some(x => x.text || x.score)) students.push({ no: noC >= 0 ? r[noC] : '', name: r[nameC], items });
     });
   });
   return { students, bank, cols };

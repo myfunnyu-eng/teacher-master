@@ -200,7 +200,9 @@ export async function draftSubject(st, subj, info) {
   const items = info.items || [], works = info.works || [], xl = info.xl || [], sents = prevTxt ? '1~2' : (info.sents || '3~4');
   if (useDemo()) return { text: demoText([info.memo, ...items.map(p => p.content.replace(/하기$/, '') + (p.level === '하' ? '하는 방법을 익' : '하는 활동을 수행')), ...works.filter(w => w.eval).map(w => w.eval.replace(/[.]\s*$/, '').replace(/함$/, '')), ...xl.map(i => i.text.replace(/[.]\s*$/, '').replace(/함$/, ''))], Math.min(limit, 400)) };
   const wk = works.map(w => '- ' + (w.date || '') + ' [' + w.title + '] ' + (w.eval ? '활동 평어: ' + mask(w.eval, st) : '(활동 평어 없음)') + (w.comment ? ' / 학생 소감: ' + mask(w.comment.slice(0, 150), st) : '')).join('\n');
-  const xlTxt = xl.map(i => '- [' + i.label + '] ' + (i.score ? '(점수 ' + i.score + ') ' : '') + mask(i.text, st)).join('\n');
+  const xlFull = xl.filter(i => i.text), xlBlank = xl.filter(i => !i.text);
+  const xlTxt = xlFull.map(i => '- [' + i.label + '] ' + (i.score ? '(점수 ' + i.score + ') ' : '') + mask(i.text, st)).join('\n');
+  const mustN = items.length + xl.length;
   const plan = items.map((p, i) => [
     (i + 1) + ') ' + (p.month ? p.month + ' ' : '') + '[' + p.unit + '] ' + p.content + (p.type ? ' (' + p.type + ')' : ''),
     '   성취기준: ' + p.std,
@@ -216,11 +218,14 @@ export async function draftSubject(st, subj, info) {
     '[작성 원칙]',
     STYLE,
     '- 자료 우선순위: ① 학교 평가계획의 수행평가 ② 선생님이 쓴 활동 평어(엑셀 · 포트폴리오) ③ 단원별 주요 활동(수업 기록).',
-    xl.length ? '- [엑셀 활동 평어]는 선생님이 이 학생에게 직접 쓴 활동별 평어입니다. 가장 구체적인 자료이므로 그 활동 내용과 결과를 살려 씁니다. 점수는 문장에 쓰지 않습니다. 엑셀과 포트폴리오에 같은 활동이 함께 있으면 한 번만 씁니다.' : '',
+    xl.length ? '- [엑셀 활동 평어]는 선생님이 이 학생에게 직접 쓴 활동(단원)별 평어입니다. 수행평가와 마찬가지로 여기 있는 활동(단원)은 하나도 빼지 않고 모두 담습니다. 각 활동의 핵심 결과를 한 구절로 줄여 쓰고, 점수는 쓰지 않습니다.' : '',
+    xl.length ? '- 엑셀 활동과 수행평가가 같은 단원·활동이면 한 구절로 합쳐 한 번만 씁니다. 엑셀과 포트폴리오에 같은 활동이 함께 있어도 한 번만 씁니다.' : '',
+    xlBlank.length ? '- [엑셀에서 비어 있는 활동]은 ③ 단원별 주요 활동·수행평가 기준·수업 기록에서 그 단원(활동)의 학습 내용을 찾아 한 구절로 씁니다. 자료에서 찾을 수 없을 때만 뺍니다.' : '',
+    mustN > 4 ? '- 꼭 담을 활동이 ' + mustN + '개로 많습니다. 2~3개 단원·활동을 한 문장에 묶어 쓰고, 그래도 다 담을 수 없으면 문장 수를 ' + sents + '문장보다 늘려도 됩니다. 활동을 빼는 것보다 문장을 늘리는 것이 우선이며, 글자 수 제한은 지킵니다.' : '',
     items.length ? '- [수행평가] 항목은 하나도 빠짐없이 모두 담습니다. 각 활동이 무엇이었는지(평가 내용) 구체적으로 드러나게 쓰고, 같은 활동의 포트폴리오 활동 평어가 있으면 그 내용으로 학생의 모습을 구체화합니다.' : '- 학교 평가계획이 없으므로 포트폴리오 활동 평어와 단원별 주요 활동을 바탕으로 씁니다.',
     '- 포트폴리오 활동 평어가 없거나 부족한 활동은 학생의 수준과 기준 문장, ③ 단원별 주요 활동과 포트폴리오 수업 기록을 바탕으로 씁니다.',
     '- 수행평가가 없거나 적으면 ③에서 ★ 평가 차시와 포트폴리오 수업 중 대표 활동 2~3개를 골라 씁니다.',
-    '- 활동이 문장 수보다 많으면 비슷한 활동을 한 문장에 묶어 ' + sents + '문장을 지킵니다.',
+    '- 활동이 문장 수보다 많으면 비슷한 활동을 한 문장에 묶어 ' + sents + '문장 안팎으로 씁니다. 묶을 때도 활동 하나하나가 무엇이었는지 드러나게 씁니다.',
     '',
     '[교과 평어 문체 — 행동발달과 다르게 "결과" 중심으로]',
     '- 각 문장은 "어떤 활동에서 무엇을 어떻게 해냈는지(할 수 있는지)"라는 학습 결과만 씁니다. 예: "~을 읽고 인물의 마음을 짐작하여 까닭과 함께 말함.", "~의 원리를 이해하고 ~을 바르게 계산함.", "~을 관찰하여 특징을 기록하고 공통점과 차이점을 설명함."',
@@ -235,7 +240,8 @@ export async function draftSubject(st, subj, info) {
     styleBlock('subj_' + subj, items.map(p => p.content.split(' ')[0])),
     items.length ? '[① 이번 학기 수행평가 — 반드시 모두 포함]\n' + plan : '',
     '',
-    xlTxt ? '[② 선생님이 쓴 활동 평어 (엑셀)]\n' + xlTxt : '',
+    xlTxt ? '[② 선생님이 쓴 활동 평어 (엑셀) — 반드시 모두 포함]\n' + xlTxt : '',
+    xlBlank.length ? '[② 엑셀에서 비어 있는 활동 — 교육과정 자료로 채워 포함] ' + xlBlank.map(i => i.label + (i.score ? '(점수 ' + i.score + ')' : '')).join(', ') : '',
     wk ? '[② 포트폴리오 활동 평어]\n' + wk : '[② 포트폴리오 활동 평어] 없음',
     unitTxt ? '\n[③ 단원별 주요 활동 — 학년 교육과정, ★는 평가 차시]\n' + unitTxt : '',
     pfTxt ? '\n[③ 포트폴리오에 쌓인 수업 기록(학급 공통)]\n' + pfTxt : '',

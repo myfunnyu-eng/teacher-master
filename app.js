@@ -2,7 +2,7 @@
  * app.js : 화면 (트리 메뉴 · 기초데이터 · 앱별 방 · 연말 종합)
  * ===================================================================== */
 import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store } from './data.js';
-import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder, parseGradeSheets } from './model.js';
+import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder, parseGradeSheets, xlCovered } from './model.js';
 import * as AI from './ai.js';
 import * as DY from './daily.js';
 
@@ -861,13 +861,14 @@ function ySubj(el) {
       ${T ? `<div class="small muted" style="margin:6px 0 2px">전입 전 수행평가와 수업은 빼고 씁니다. 이전 학교 기록이 있으면 넣어 주세요. AI가 그 뒤에 이어 붙일 내용만 겹치지 않게 씁니다.</div><textarea data-prev="${s.id}" style="min-height:40px" placeholder="이전 학교 기록 (나이스에 이미 있는 이 교과 글, 선택)">${esc(X.prev || '')}</textarea>` : ''}
       ${items.length ? '<div class="row small" style="margin:8px 0 4px">' + items.map((p, i) => pre(p) ? `<span class="tag gray" title="${esc(p.content)}">${i + 1} 전입 전</span>` : `<label class="row" style="gap:3px" title="${esc(p.content)}">${i + 1}<select data-lv="${s.id}" data-p="${esc(p.id)}" style="width:62px;padding:3px 4px"><option value="">-</option>${['상', '중', '하'].map(l => `<option ${X.lv[p.id] === l ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`).join('') + '</div>' : ''}
       ${works.length ? works.map(w => `<label class="ev ${X.offW[w.id] ? 'off' : ''}"><input type="checkbox" data-w="${s.id}" data-wid="${esc(w.id)}" ${X.offW[w.id] ? '' : 'checked'}><span class="d">${esc((w.date || '').slice(5))}</span><span class="tx"><b>${esc(w.title)}</b> ${w.eval && xl.some(i => sameText(i.text, w.eval)) ? '<span class="tag gray" title="엑셀에 같은 평어가 있어 엑셀 쪽 하나만 AI에 보냅니다">엑셀과 같음</span> ' : ''}${w.eval ? esc(w.eval) : '<span class="muted">(활동 평어 없음)</span>'}</span></label>`).join('') : (xl.length ? '' : '<div class="small muted" style="margin:6px 0">이 학기 포트폴리오 활동이 없습니다. 평가계획·단원 활동으로 작성합니다.</div>')}
-      ${xl.map(i => `<label class="ev ${X.offX[i.label] ? 'off' : ''}"><input type="checkbox" data-x="${s.id}" data-xl="${esc(i.label)}" ${X.offX[i.label] ? '' : 'checked'}><span class="d">엑셀${i.score ? ' ' + esc(i.score) : ''}</span><span class="tx"><b>${esc(i.label)}</b> ${esc(i.text)}</span></label>`).join('')}
+      ${xl.map(i => `<label class="ev ${X.offX[i.label] ? 'off' : ''}"><input type="checkbox" data-x="${s.id}" data-xl="${esc(i.label)}" ${X.offX[i.label] ? '' : 'checked'}><span class="d">엑셀${i.score ? ' ' + esc(i.score) : ''}</span><span class="tx"><b>${esc(i.label)}</b> ${i.text ? esc(i.text) : '<span class="muted">(빈칸 — 교육과정 단원 활동·수행평가로 씁니다)</span>'}</span></label>`).join('')}
       ${bankNeed.length ? '<div class="row small" style="margin:6px 0 2px;flex-wrap:wrap">' + bankNeed.map(b => `<label class="row" style="gap:3px" title="엑셀 수준별 기준 평어: ${esc(b.label)}">${esc(b.label.slice(0, 18))}<select data-xv="${s.id}" data-xb="${esc(b.label)}" style="width:62px;padding:3px 4px"><option value="">-</option>${['상', '중', '하'].filter(l => b.lv[l]).map(l => `<option ${X.xlv[b.label] === l ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`).join('') + '</div>' : ''}
       <textarea data-memo="${s.id}" style="min-height:44px;margin-top:6px" placeholder="교사 메모 (선택)">${esc(X.memo || '')}</textarea></div>
     <div><textarea data-tx="${s.id}" style="min-height:150px" ${X.locked ? 'readonly' : ''}>${esc(X.text || '')}</textarea>
       <div class="row"><span class="cwrap">${counterHtml(X.text, limit)}</span><span class="sp"></span><button class="btn sm" data-g="${s.id}" ${X.locked ? 'disabled' : ''}>🤖 초안</button>${(X.hist || []).some(h => h.text !== X.text) && !X.locked ? '<button class="btn sm" data-u="' + s.id + '" title="바로 전 초안으로 되돌립니다">이전 글</button>' : ''}<button class="btn sm" data-c="${s.id}">복사</button><button class="btn sm" data-l="${s.id}">${X.locked ? '확정 풀기' : '확정'}</button></div>
       <div class="iwrap">${issuesHtml(X.text, limit)}</div>
-      ${items.length && X.text ? '<div class="issues">' + items.map((p, i) => (pre(p) ? '' : `<span class="tag ${cov[i] ? '' : 'warn'}" title="${esc(p.content)}">수행평가${i + 1} ${cov[i] ? '포함' : '빠짐?'}</span>`)).join('') + '</div>' : ''}</div>
+      ${items.length && X.text ? '<div class="issues">' + items.map((p, i) => (pre(p) ? '' : `<span class="tag ${cov[i] ? '' : 'warn'}" title="${esc(p.content)}">수행평가${i + 1} ${cov[i] ? '포함' : '빠짐?'}</span>`)).join('') + '</div>' : ''}
+      ${X.text && xl.some(i => i.text && !X.offX[i.label]) ? '<div class="issues">' + xl.filter(i => i.text && !X.offX[i.label]).map(i => { const ok = xlCovered(X.text, i.text); return `<span class="tag ${ok ? '' : 'warn'}" title="${esc(i.text)}">${esc(i.label.slice(0, 14))} ${ok ? '포함' : '빠짐?'}</span>`; }).join('') + '</div>' : ''}</div>
     </div></div>`;
   }).join('')}`;
   const R = id => rowsInfo.find(r => r.s.id === id);
@@ -900,7 +901,7 @@ function ySubj(el) {
     const res = await AI.draftSubject(r.s, subj, {
       items: items.filter(p => !(td && beforeTransfer(p.month, td))).map(p => Object.assign({}, p, { level: r.X.lv[p.id] || '' })),
       memo: r.X.memo, works: r.works.filter(w => !r.X.offW[w.id] && !(w.eval && r.xl.some(i => !r.X.offX[i.label] && sameText(i.text, w.eval)))),
-      xl: r.xl.filter(i => i.text && !r.X.offX[i.label]).concat(xbank.filter(b => r.X.xlv[b.label] && b.lv[r.X.xlv[b.label]] && !r.xl.some(i => i.label === b.label && i.text)).map(b => ({ label: b.label, text: b.lv[r.X.xlv[b.label]] }))),
+      xl: r.xl.filter(i => !r.X.offX[i.label] && (i.text || !xbank.some(b => b.label === i.label && r.X.xlv[b.label]))).concat(xbank.filter(b => r.X.xlv[b.label] && b.lv[r.X.xlv[b.label]] && !r.xl.some(i => i.label === b.label && i.text)).map(b => ({ label: b.label, text: b.lv[r.X.xlv[b.label]] }))),
       lessons: lessons.filter(l => after(l.date)), pfClasses: pfClasses.filter(c => after(c.date)),
       units: units.filter(u => !td || !u.month || !beforeTransfer(u.month, td)),
       transfer: td ? { date: td, prev: r.X.prev || '' } : null, sents: M.settings.sents || '3~4' });
