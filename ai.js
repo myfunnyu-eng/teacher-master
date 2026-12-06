@@ -195,8 +195,9 @@ export async function draftHaeng(st, evidence, opt) {
 
 /* ---------- 2) 교과 평어 : 포트폴리오 활동 평어 + 평가계획 → 3~4문장 ---------- */
 export async function draftSubject(st, subj, info) {
-  const limit = (M.settings.limits || DEFAULT_LIMITS).subj;
-  const items = info.items || [], works = info.works || [], sents = info.sents || '3~4';
+  const TR = info.transfer, prevTxt = TR && TR.prev ? String(TR.prev).trim() : '';
+  const limit = Math.max(120, (M.settings.limits || DEFAULT_LIMITS).subj - (prevTxt ? prevTxt.length + 1 : 0));
+  const items = info.items || [], works = info.works || [], sents = prevTxt ? '1~2' : (info.sents || '3~4');
   if (useDemo()) return { text: demoText([info.memo, ...items.map(p => p.content.replace(/하기$/, '') + (p.level === '하' ? '하는 방법을 익' : '하는 활동을 수행')), ...works.filter(w => w.eval).map(w => w.eval.replace(/[.]\s*$/, '').replace(/함$/, ''))], Math.min(limit, 400)) };
   const wk = works.map(w => '- ' + (w.date || '') + ' [' + w.title + '] ' + (w.eval ? '활동 평어: ' + mask(w.eval, st) : '(활동 평어 없음)') + (w.comment ? ' / 학생 소감: ' + mask(w.comment.slice(0, 150), st) : '')).join('\n');
   const plan = items.map((p, i) => [
@@ -226,6 +227,8 @@ export async function draftSubject(st, subj, info) {
     '- 문장 끝은 "~함.", "~할 수 있음.", "~을 설명함.", "~을 표현함."처럼 결과를 나타내는 명사형으로 맺고, "~보임.", "~기대됨."은 쓰지 않습니다.',
     '- 수준이 "하"이면 할 수 있게 된 부분까지만 사실대로 씁니다(예: "~을 도움을 받아 ~함."). "상·중·하", "수준", "평가" 같은 낱말과 성취기준 번호는 쓰지 않습니다.',
     '- 공백 포함 ' + limit + '자를 넘기지 않습니다.',
+    TR ? '\n[전입생] ' + TR.date.slice(5, 7).replace(/^0/, '') + '월 ' + TR.date.slice(8).replace(/^0/, '') + '일에 우리 학교로 전입한 학생입니다. 아래 자료는 전입 뒤의 것만 남겼습니다. 전입 전 단원·활동·수행평가는 쓰지 않습니다.' +
+      (prevTxt ? '\n- 이전 학교 기록(아래)은 이미 나이스에 있습니다. 그 뒤에 이어 붙일 우리 학교 활동 내용만 ' + sents + '문장으로 씁니다. 이전 기록의 활동이나 표현을 되풀이하지 않습니다.\n[이전 학교 기록 — 참고만, 다시 쓰지 않음]\n' + mask(prevTxt, st) : '') : '',
     '',
     styleBlock('subj_' + subj, items.map(p => p.content.split(' ')[0])),
     items.length ? '[① 이번 학기 수행평가 — 반드시 모두 포함]\n' + plan : '',

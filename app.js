@@ -2,7 +2,7 @@
  * app.js : 화면 (트리 메뉴 · 기초데이터 · 앱별 방 · 연말 종합)
  * ===================================================================== */
 import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store } from './data.js';
-import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate } from './model.js';
+import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder } from './model.js';
 import * as AI from './ai.js';
 import * as DY from './daily.js';
 
@@ -251,12 +251,13 @@ function vBase(el) {
   const rows = M.roster.map((s, i) => `<tr><td style="width:70px"><input type="number" value="${s.no}" data-i="${i}" data-f="no"></td>
     <td><input type="text" value="${esc(s.name)}" data-i="${i}" data-f="name"></td>
     <td style="width:80px"><input type="text" value="${esc(s.gender || '')}" data-i="${i}" data-f="gender"></td>
+    <td style="width:150px">${(() => { const mt = memoTransfer(s); return `<input type="date" value="${esc(s.transferIn || '')}" data-i="${i}" data-f="transferIn" title="전입한 학생만. 비워 두면 교무메모에서 찾습니다">${!s.transferIn && mt ? '<div class="small" style="color:var(--accent)" title="' + esc(mt.memo) + '">교무메모: ' + mt.date + '</div>' : ''}`; })()}</td>
     <td><input type="text" value="${esc((s.aliases || []).join(', '))}" data-i="${i}" data-f="aliases" placeholder="예: 길동, 홍길동(3)"></td>
     <td class="small muted">${linkInfo(s)}</td>
     <td><button class="btn sm warn" data-del="${i}">빼기</button></td></tr>`).join('');
   const un = unmatchedNames(), bloat = rosterBloated();
   if (bloat) el.insertAdjacentHTML('beforeend', `<div class="note gold" style="margin-bottom:14px">명부에 <b>${M.roster.length}명</b>이 있지만 원다이어리·칭찬밭 기준 학생은 <b>${bloat}명</b>입니다. 포트폴리오에 학생이 직접 쓴 이름(번호 붙은 이름, 오타, 이름만 쓴 것 등)이 따로 들어간 것 같습니다. <button class="btn sm pri" id="tidy2">명부 정리하기</button></div>`);
-  el.insertAdjacentHTML('beforeend', `<div class="card"><table class="t"><thead><tr><th>번호</th><th>이름</th><th>성별</th><th>다른 이름(쉼표로 구분)</th><th>연결된 자료</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="empty">명부가 비어 있습니다. [원다이어리 명부로 다시 만들기]를 눌러 주세요.</td></tr>'}</tbody></table></div>
+  el.insertAdjacentHTML('beforeend', `<div class="card"><table class="t"><thead><tr><th>번호</th><th>이름</th><th>성별</th><th>전입일</th><th>다른 이름(쉼표로 구분)</th><th>연결된 자료</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="empty">명부가 비어 있습니다. [원다이어리 명부로 다시 만들기]를 눌러 주세요.</td></tr>'}</tbody></table></div>
   <div class="card"><h3>명부와 이어지지 않은 이름 <span class="tag ${un.length ? 'gold' : ''}">${un.length}</span></h3>
   ${un.length ? '<p class="small muted">오타, 별명, 전학생일 수 있습니다. 학생을 고르면 그 학생의 "다른 이름"으로 붙습니다.</p>' + un.map((u, i) => `<div class="row" style="margin:5px 0"><span class="tag gray">${esc(u.src)}</span><b>${esc(u.name)}</b>${u.count ? ' <span class="small muted">작품 ' + u.count + '개</span>' : ''}<span class="sp"></span><select data-un="${i}" style="width:180px"><option value="">학생 선택...</option>${M.roster.map(s => '<option value="' + s.id + '">' + s.no + '. ' + esc(s.name) + '</option>').join('')}</select><button class="btn sm" data-ign="${i}" title="다른 반·시험용 이름 등은 목록에서 숨깁니다">무시</button></div>`).join('') : '<p class="muted small">모든 이름이 명부와 이어져 있습니다. 👍</p>'}</div>`);
   el.querySelectorAll('input[data-f]').forEach(inp => inp.onchange = () => {
@@ -789,7 +790,8 @@ function ySubj(el) {
   const rowsInfo = M.roster.map(s => {
     const d = D(s.id); d.subj = d.subj || {}; const X = d.subj[subj] = d.subj[subj] || {};
     X.lv = X.lv || {}; X.offW = X.offW || {};
-    return { s, X, works: subjWorks(s, subj, sem) };
+    const T = transferOf(s);
+    return { s, X, T, works: subjWorks(s, subj, sem).filter(w => !T || !w.date || w.date >= T.date) };
   });
   const withEval = rowsInfo.filter(r => r.works.some(w => w.eval)).length;
   el.innerHTML = `<div class="row" style="margin-bottom:10px">${SUBJECTS.map(x => `<a class="btn sm ${x === subj ? 'pri' : ''}" href="#year/subj/${encodeURIComponent(x)}">${x === '학교자율' ? '학교자율시간' : x}</a>`).join('')}</div>
@@ -801,17 +803,19 @@ function ySubj(el) {
     ${(M.banks['subj_' + subj] || {}).text ? ' · 문장 은행 ✓' : ''}</p>
     ${items.length ? `<details style="margin-top:8px"><summary class="small"><b>이번 ${sem} 수행평가 ${items.length}개</b> — 평어에 반드시 들어갑니다</summary>${items.map((p, i) => `<div class="ev"><span class="d">${esc(p.month)}</span><span class="tx"><b>${i + 1}. ${esc(p.content)}</b> <span class="muted small">[${esc(p.unit)}] ${esc(p.type)}</span>${p.lv && p.lv.상 ? '<div class="small muted">상: ' + esc(p.lv.상) + '</div>' : ''}</span></div>`).join('')}</details>` : ''}
     <div id="pasteBox" class="hidden" style="margin-top:10px"><textarea id="pasteTa" placeholder="엑셀에서 [이름 · 수행평가1 수준 · 수행평가2 수준 ...] 순서로 복사해 붙여 넣으세요 (수준: 상/중/하)"></textarea><button class="btn sm pri" id="pasteGo" style="margin-top:6px">적용</button></div></div>
-  ${rowsInfo.map(({ s, X, works }) => {
-    const cov = items.map(p => covered(X.text, p));
+  ${rowsInfo.map(({ s, X, T, works }) => {
+    const pre = p => T && beforeTransfer(p.month, T.date);
+    const cov = items.map(p => pre(p) || covered(X.text, p));
     return `<div class="card"><div class="grid g2">
-    <div><div class="row"><b>${s.no}. ${esc(s.name)}</b><span class="tag blue">활동 평어 ${works.filter(w => w.eval).length}</span>${X.locked ? '<span class="tag">확정</span>' : ''}</div>
-      ${items.length ? '<div class="row small" style="margin:8px 0 4px">' + items.map((p, i) => `<label class="row" style="gap:3px" title="${esc(p.content)}">${i + 1}<select data-lv="${s.id}" data-p="${esc(p.id)}" style="width:62px;padding:3px 4px"><option value="">-</option>${['상', '중', '하'].map(l => `<option ${X.lv[p.id] === l ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`).join('') + '</div>' : ''}
+    <div><div class="row"><b>${s.no}. ${esc(s.name)}</b><span class="tag blue">활동 평어 ${works.filter(w => w.eval).length}</span>${T ? '<span class="tag gold" title="' + esc(T.memo || '명부에 넣은 전입일') + '">' + T.date.slice(5).replace('-', '.') + ' 전입 (' + T.src + ')</span>' : ''}${X.locked ? '<span class="tag">확정</span>' : ''}</div>
+      ${T ? `<div class="small muted" style="margin:6px 0 2px">전입 전 수행평가와 수업은 빼고 씁니다. 이전 학교 기록이 있으면 넣어 주세요. AI가 그 뒤에 이어 붙일 내용만 겹치지 않게 씁니다.</div><textarea data-prev="${s.id}" style="min-height:40px" placeholder="이전 학교 기록 (나이스에 이미 있는 이 교과 글, 선택)">${esc(X.prev || '')}</textarea>` : ''}
+      ${items.length ? '<div class="row small" style="margin:8px 0 4px">' + items.map((p, i) => pre(p) ? `<span class="tag gray" title="${esc(p.content)}">${i + 1} 전입 전</span>` : `<label class="row" style="gap:3px" title="${esc(p.content)}">${i + 1}<select data-lv="${s.id}" data-p="${esc(p.id)}" style="width:62px;padding:3px 4px"><option value="">-</option>${['상', '중', '하'].map(l => `<option ${X.lv[p.id] === l ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`).join('') + '</div>' : ''}
       ${works.length ? works.map(w => `<label class="ev ${X.offW[w.id] ? 'off' : ''}"><input type="checkbox" data-w="${s.id}" data-wid="${esc(w.id)}" ${X.offW[w.id] ? '' : 'checked'}><span class="d">${esc((w.date || '').slice(5))}</span><span class="tx"><b>${esc(w.title)}</b> ${w.eval ? esc(w.eval) : '<span class="muted">(활동 평어 없음)</span>'}</span></label>`).join('') : '<div class="small muted" style="margin:6px 0">이 학기 포트폴리오 활동이 없습니다. 평가계획·단원 활동으로 작성합니다.</div>'}
       <textarea data-memo="${s.id}" style="min-height:44px;margin-top:6px" placeholder="교사 메모 (선택)">${esc(X.memo || '')}</textarea></div>
     <div><textarea data-tx="${s.id}" style="min-height:150px" ${X.locked ? 'readonly' : ''}>${esc(X.text || '')}</textarea>
       <div class="row"><span class="cwrap">${counterHtml(X.text, limit)}</span><span class="sp"></span><button class="btn sm" data-g="${s.id}" ${X.locked ? 'disabled' : ''}>🤖 초안</button>${(X.hist || []).some(h => h.text !== X.text) && !X.locked ? '<button class="btn sm" data-u="' + s.id + '" title="바로 전 초안으로 되돌립니다">이전 글</button>' : ''}<button class="btn sm" data-c="${s.id}">복사</button><button class="btn sm" data-l="${s.id}">${X.locked ? '확정 풀기' : '확정'}</button></div>
       <div class="iwrap">${issuesHtml(X.text, limit)}</div>
-      ${items.length && X.text ? '<div class="issues">' + items.map((p, i) => `<span class="tag ${cov[i] ? '' : 'warn'}" title="${esc(p.content)}">수행평가${i + 1} ${cov[i] ? '포함' : '빠짐?'}</span>`).join('') + '</div>' : ''}</div>
+      ${items.length && X.text ? '<div class="issues">' + items.map((p, i) => (pre(p) ? '' : `<span class="tag ${cov[i] ? '' : 'warn'}" title="${esc(p.content)}">수행평가${i + 1} ${cov[i] ? '포함' : '빠짐?'}</span>`)).join('') + '</div>' : ''}</div>
     </div></div>`;
   }).join('')}`;
   const R = id => rowsInfo.find(r => r.s.id === id);
@@ -820,12 +824,20 @@ function ySubj(el) {
   el.querySelectorAll('[data-lv]').forEach(x => x.onchange = () => { R(x.dataset.lv).X.lv[x.dataset.p] = x.value; saveDraft(x.dataset.lv); });
   el.querySelectorAll('[data-w]').forEach(x => x.onchange = () => { R(x.dataset.w).X.offW[x.dataset.wid] = !x.checked; x.closest('.ev').classList.toggle('off', !x.checked); saveDraft(x.dataset.w); });
   el.querySelectorAll('[data-memo]').forEach(x => x.onchange = () => { R(x.dataset.memo).X.memo = x.value; saveDraft(x.dataset.memo); });
+  el.querySelectorAll('[data-prev]').forEach(x => x.onchange = () => { R(x.dataset.prev).X.prev = x.value.trim(); saveDraft(x.dataset.prev); });
   el.querySelectorAll('[data-tx]').forEach(x => bindEditor(x, limit, v => { R(x.dataset.tx).X.text = v; saveDraft(x.dataset.tx); }));
   el.querySelectorAll('[data-c]').forEach(b => b.onclick = () => copy(R(b.dataset.c).X.text));
   el.querySelectorAll('[data-u]').forEach(b => b.onclick = async () => { const X = R(b.dataset.u).X; const prev = (X.hist || []).find(h => h.text !== X.text); if (!prev) return; pushHist(X, X.text); X.text = prev.text; await saveDraft(b.dataset.u, true); render(); });
   el.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { const X = R(b.dataset.l).X; X.locked = !X.locked; saveDraft(b.dataset.l, true); render(); });
   const gen = async r => {
-    const res = await AI.draftSubject(r.s, subj, { items: items.map(p => Object.assign({}, p, { level: r.X.lv[p.id] || '' })), memo: r.X.memo, works: r.works.filter(w => !r.X.offW[w.id]), lessons, units, pfClasses, sents: M.settings.sents || '3~4' });
+    const td = r.T && r.T.date, after = d => !td || !d || d >= td;
+    const tm = td ? monthOrder(Number(td.slice(5, 7))) : 0;
+    const res = await AI.draftSubject(r.s, subj, {
+      items: items.filter(p => !(td && beforeTransfer(p.month, td))).map(p => Object.assign({}, p, { level: r.X.lv[p.id] || '' })),
+      memo: r.X.memo, works: r.works.filter(w => !r.X.offW[w.id]),
+      lessons: lessons.filter(l => after(l.date)), pfClasses: pfClasses.filter(c => after(c.date)),
+      units: units.filter(u => !td || !u.month || !beforeTransfer(u.month, td)),
+      transfer: td ? { date: td, prev: r.X.prev || '' } : null, sents: M.settings.sents || '3~4' });
     pushHist(r.X, r.X.text); r.X.text = res.text; r.X.genAt = Date.now(); await saveDraft(r.s.id, true);
   };
   el.querySelectorAll('[data-g]').forEach(b => b.onclick = async () => { busy('AI가 ' + subj + ' 평어를 쓰는 중...', 50); try { await gen(R(b.dataset.g)); } catch (e) { toast(e.message, 6000); } busy(null); render(); });
@@ -929,12 +941,13 @@ function yChang(el) {
   route.b = 'chang';
   studentSplit($('cv'), 'chang', (box, st) => {
     const C = D(st.id).chang = D(st.id).chang || {}; C.skip = C.skip || {};
-    const part = evs.map(e => Object.assign({}, e, { absent: absentOn(st, e.date) })).map(e => Object.assign(e, { in: C.skip[e.id] === undefined ? !e.absent : !C.skip[e.id] }));
+    const T = transferOf(st);
+    const part = evs.map(e => Object.assign({}, e, { absent: absentOn(st, e.date), pre: !!(T && e.date && e.date < T.date) })).map(e => Object.assign(e, { in: C.skip[e.id] === undefined ? !(e.absent || e.pre) : !C.skip[e.id] }));
     const p = praiseOf(st), E = collect(st);
     const personal = [p && p.assignedRole1 ? '1인1역: ' + [p.assignedRole1, p.assignedRole2].filter(Boolean).join(', ') : '', E.p && E.p.missions.length ? '미션: ' + E.p.missions.map(m => m.text).join(', ') : '', E.works.filter(w => !w.subject || /창체|자율|동아리|진로/.test(w.subject)).map(w => '작품: ' + w.title).join(', ')].filter(Boolean).join('\n');
     box.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">${esc(st.name)} · 참여 활동</h3><span class="tag">${part.filter(e => e.in).length}/${part.length}</span><span class="sp"></span><button class="btn" id="cb">빈 학생 모두 초안</button><button class="btn pri" id="cg" ${C.locked ? 'disabled' : ''}>🤖 AI 초안 만들기</button></div>
       <p class="small muted" style="margin:6px 0">결석한 날의 행사는 원다이어리 출결을 보고 자동으로 뺐습니다. 체크를 바꾸면 이 학생에게만 적용됩니다.</p>
-      ${AREAS.map(a => { const list = part.filter(e => e.area === a); return list.length ? `<h4>${a}</h4>` + list.map(e => `<label class="ev ${e.in ? '' : 'off'}"><input type="checkbox" data-pe="${esc(e.id)}" ${e.in ? 'checked' : ''}><span class="d">${esc(e.date || (e.when || '').slice(0, 12))}</span><span class="tx">${esc(e.title)} ${e.absent ? '<span class="tag warn">결석</span>' : ''}</span></label>`).join('') : ''; }).join('') || '<div class="empty">고른 활동이 없습니다. <a href="#year/chang/events">① 활동 고르기</a>에서 활동을 골라 주세요.</div>'}
+      ${AREAS.map(a => { const list = part.filter(e => e.area === a); return list.length ? `<h4>${a}</h4>` + list.map(e => `<label class="ev ${e.in ? '' : 'off'}"><input type="checkbox" data-pe="${esc(e.id)}" ${e.in ? 'checked' : ''}><span class="d">${esc(e.date || (e.when || '').slice(0, 12))}</span><span class="tx">${esc(e.title)} ${e.absent ? '<span class="tag warn">결석</span>' : ''}${e.pre ? '<span class="tag gray">전입 전</span>' : ''}</span></label>`).join('') : ''; }).join('') || '<div class="empty">고른 활동이 없습니다. <a href="#year/chang/events">① 활동 고르기</a>에서 활동을 골라 주세요.</div>'}
       <label class="f">교사 메모 (선택)</label><input type="text" id="cm" value="${esc(C.memo || '')}" placeholder="예: 동아리에서 소품 제작을 맡아 꼼꼼하게 완성함">
       ${personal ? '<p class="small muted" style="margin-top:6px">함께 참고할 개인 기록: ' + esc(personal.replace(/\n/g, ' / ')) + '</p>' : ''}</div>
       <div class="card"><div class="row"><h3 style="margin:0">자율·자치 / 동아리</h3>${C.locked ? '<span class="tag">확정</span>' : ''}<span class="sp"></span><button class="btn sm" id="c1">복사</button><button class="btn sm" id="clk">${C.locked ? '확정 풀기' : '확정'}</button></div>${editorHtml('cj', C.jayul, L.chang, C.locked, 130)}
@@ -951,7 +964,8 @@ function yChang(el) {
 }
 async function genChang(st, evs) {
   const C = D(st.id).chang = D(st.id).chang || {}; C.skip = C.skip || {};
-  const part = evs.filter(e => C.skip[e.id] === undefined ? !absentOn(st, e.date) : !C.skip[e.id]);
+  const T = transferOf(st);
+  const part = evs.filter(e => C.skip[e.id] === undefined ? !(absentOn(st, e.date) || (T && e.date && e.date < T.date)) : !C.skip[e.id]);
   const p = praiseOf(st), E = collect(st);
   const personal = [p && p.assignedRole1 ? '1인1역: ' + [p.assignedRole1, p.assignedRole2].filter(Boolean).join(', ') : '', E.works.filter(w => !w.subject || /창체|자율|동아리|진로/.test(w.subject)).map(w => '작품: ' + w.title + (w.comment ? ' (소감: ' + w.comment.slice(0, 80) + ')' : '')).join('\n')].filter(Boolean).join('\n');
   const r = await AI.draftChang(st, { jayul: part.filter(e => e.area !== '진로'), jinro: part.filter(e => e.area === '진로'), personal, memo: C.memo });

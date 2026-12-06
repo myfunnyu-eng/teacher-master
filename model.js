@@ -147,14 +147,68 @@ export function schoolEvents() {
   return sheet('학교행사').filter(r => isDate(r[0])).map((r, i) => ({ id: 'e' + (str(r[6]) || i).replace(/[^A-Za-z0-9]/g, '').slice(-16) + i, date: ymd(r[0]), title: str(r[1]).trim(), category: str(r[4]).trim() }))
     .filter(e => e.title && inYear(e.date)).sort((a, b) => a.date.localeCompare(b.date));
 }
+/** 날짜별 수업 내용: 원다이어리 주간/일일기록 + 알림장의 "#오늘은..." 부분 (과목 이름은 교과 이름으로 맞춤) */
+const SUBJ_ALIAS = { 자율: '학교자율', 학교자율시간: '학교자율', 학자: '학교자율' };
+function subjName(n) { const k = String(n || '').replace(/[\s\d교시.()]/g, ''); return SUBJ_ALIAS[k] || k; }
 export function lessonsBySubject() {
-  const out = {};
-  sheet('주간/일일기록_DB').slice(1).forEach(r => {
+  const out = {}, seen = new Set();
+  const add = (date, subj, text) => {
+    subj = subjName(subj); text = str(text).trim(); if (!date || !subj || !text) return;
+    const k = date + subj + text.replace(/\s/g, ''); if (seen.has(k)) return; seen.add(k);
+    (out[subj] = out[subj] || []).push({ date, text });
+  };
+  sheet('주간/일일기록_DB').slice(1).forEach(r => { if (inYear(r[0])) add(ymd(r[0]), r[2], r[3]); });
+  sheet('알림장_DB').slice(1).forEach(r => {
     if (!inYear(r[0])) return;
-    const subj = str(r[2]).trim(), c = str(r[3]).trim(); if (!subj || !c) return;
-    (out[subj] = out[subj] || []).push({ date: ymd(r[0]), text: c });
+    const d = ymd(r[0]), lines = str(r[8]).split(/\r?\n/);
+    const i = lines.findIndex(l => /^#\s*오늘은/.test(l.trim())); if (i < 0) return;
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j].trim(); if (/^#/.test(l)) break;
+      const m = l.match(/^-\s*([^:：]{1,12})[:：]\s*(.+)$/); if (m) add(d, m[1], m[2]);
+    }
   });
+  Object.values(out).forEach(a => a.sort((x, y) => x.date.localeCompare(y.date)));
   return out;
+}
+
+/* ---------------- 전입생 ---------------- */
+/** 학년도 안의 월 순서 (3월=3 … 12월=12, 1월=13, 2월=14) */
+export const monthOrder = m => (Number(m) < 3 ? Number(m) + 12 : Number(m));
+function memoDate(text, fallback) {
+  const t = str(text);
+  let m = t.match(/(\d{4})[.\-/년]\s*(\d{1,2})[.\-/월]\s*(\d{1,2})/);
+  if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+  m = t.match(/(\d{1,2})\s*[.월/]\s*(\d{1,2})\s*일?/);
+  if (m && Number(m[1]) >= 1 && Number(m[1]) <= 12 && Number(m[2]) >= 1 && Number(m[2]) <= 31) {
+    const y = Number(m[1]) < 3 ? M.year + 1 : M.year;
+    return y + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0');
+  }
+  return fallback;
+}
+/** 교무메모에서 "전입"과 학생 이름이 함께 있는 메모를 찾아 전입일을 추정 */
+export function memoTransfer(st) {
+  const names = [st.name].concat(st.aliases || []).map(n => str(n).trim()).filter(n => n.length >= 2);
+  const given = nameKey(st.name).length === 3 ? nameKey(st.name).slice(1) : '';
+  for (const r of sheet('교무메모_DB').slice(1)) {
+    const t = str(r[1]); if (!/전입|전학\s*(옴|왔|온)/.test(t)) continue;
+    const hit = names.some(n => t.includes(n)) || (given && t.includes(given) && Math.abs(t.indexOf(given) - t.search(/전입/)) < 20);
+    if (!hit) continue;
+    const date = memoDate(t, ymd(r[0]));
+    if (date && inYear(date)) return { date, memo: t.slice(0, 80) };
+  }
+  return null;
+}
+/** 전입일: 명부에 직접 넣은 날짜가 먼저, 없으면 교무메모 */
+export function transferOf(st) {
+  if (st.transferIn) return { date: st.transferIn, src: '명부' };
+  const m = memoTransfer(st); return m ? { date: m.date, src: '교무메모', memo: m.memo } : null;
+}
+/** 평가계획 시기("10월", "9~10월", "10.14.")가 전입일보다 앞서는지 */
+export function beforeTransfer(when, tdate) {
+  if (!tdate || !when) return false;
+  const nums = (str(when).match(/\d{1,2}(?=\s*[월.~\-]|$)/g) || []).map(Number).filter(n => n >= 1 && n <= 12);
+  if (!nums.length) return false;
+  return Math.max(...nums.map(monthOrder)) < monthOrder(Number(tdate.slice(5, 7)));
 }
 export function attendanceOf(st) {
   const m = matcher(st);

@@ -56,7 +56,7 @@ export async function connectSource(k, allowPopup) {
 }
 
 /* ---------------- 원다이어리 읽기 ---------------- */
-const DIARY_SHEETS = ['학생명부', '관찰일지_DB', '출결_DB', '학교행사', 'AI평가_DB', '설정_DB', '주간/일일기록_DB', '범용기록_DB'];
+const DIARY_SHEETS = ['학생명부', '관찰일지_DB', '출결_DB', '학교행사', 'AI평가_DB', '설정_DB', '주간/일일기록_DB', '범용기록_DB', '교무메모_DB', '알림장_DB'];
 function dVal(v) {
   if (v && typeof v === 'object' && v.$d) return String(v.$d).slice(0, 10);
   return v === null || v === undefined ? '' : v;
