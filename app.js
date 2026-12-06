@@ -5,6 +5,7 @@ import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource,
 import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder, parseGradeSheets, xlCovered, splitCounsel } from './model.js';
 import * as AI from './ai.js';
 import * as DY from './daily.js';
+import { buildPrompts } from './prompts.js';
 
 const CFG = window.TM_CONFIG;
 const $ = id => document.getElementById(id);
@@ -1239,10 +1240,23 @@ function yClose(el) {
   el.innerHTML = `<div class="card"><h3>확정 현황</h3><div class="grid g3">
     <div class="stat"><b>${c('haeng')}/${n}</b><span>행동발달 확정</span></div><div class="stat"><b>${c('chang')}/${n}</b><span>창체 확정</span></div>
     <div class="stat"><b>${M.roster.reduce((a, s) => a + Object.values((M.drafts[s.id] || {}).subj || {}).filter(x => x && x.locked).length, 0)}</b><span>교과 확정 칸</span></div></div></div>
+  <div class="card"><h3>🤖 AI 새 창용 자료 (엑셀 + 프롬프트)</h3>
+    <p class="small muted">평어 기초자료를 엑셀 하나로 받습니다. Gemini API 한도가 끝났을 때, 이 파일과 아래 프롬프트를 Claude·Gemini 채팅 새 창에 함께 올려 평어를 쓰게 하세요. 학생 이름은 지우고 번호로만 넣습니다. 체크를 해제한 근거·창체 활동은 빠집니다.</p>
+    <div class="row"><label><input type="checkbox" id="akSubj" checked> 교과</label><select id="akSem" style="width:110px">${['1학기', '2학기', '전체'].map(s => `<option ${s === curSem() ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <label><input type="checkbox" id="akChang" checked> 창체</label><label><input type="checkbox" id="akHaeng" checked> 행동발달</label><span class="sp"></span><button class="btn pri" id="akGo">AI용 엑셀 받기</button></div>
+    <div class="row" style="margin-top:8px"><span class="small muted">프롬프트 복사:</span><button class="btn sm" data-pr="교과">교과</button><button class="btn sm" data-pr="창체">창체</button><button class="btn sm" data-pr="행발">행동발달</button></div></div>
   <div class="card"><h3>내려받기</h3><div class="row">
     <button class="btn pri" id="allCsv">모든 평어 CSV (엑셀용)</button><button class="btn" id="bk">전체 백업 (JSON)</button></div>
     <p class="small muted">백업 파일에는 학생 기록이 들어 있습니다. 선생님 컴퓨터나 개인 드라이브에만 보관하고 GitHub·공유 폴더에는 올리지 마세요.</p></div>
   <div class="note">📌 <b>연말 마감 계획</b> — 학부모용 PDF를 보내고 백업을 받은 뒤, 포트폴리오 사진을 비우면 다음 해에도 Firebase 무료 범위 안에서 쓸 수 있습니다. 사진 비우기는 되돌릴 수 없어 선생님 확인을 받은 뒤 따로 만들 예정입니다.</div>`;
+  $('akGo').onclick = async () => {
+    const kinds = { subj: $('akSubj').checked, chang: $('akChang').checked, haeng: $('akHaeng').checked };
+    if (!kinds.subj && !kinds.chang && !kinds.haeng) return toast('하나 이상 골라 주세요.');
+    busy('AI용 엑셀 만드는 중...', 50);
+    try { await exportAiXlsx($('akSem').value, kinds); toast('엑셀을 받았습니다. 프롬프트 시트의 글과 함께 AI 새 창에 올려 주세요.', 5000); } catch (e) { toast('만들지 못했습니다: ' + e.message, 6000); }
+    busy(null);
+  };
+  el.querySelectorAll('[data-pr]').forEach(b => b.onclick = () => navigator.clipboard.writeText(aiPromptSet()[b.dataset.pr]).then(() => toast(b.dataset.pr + ' 프롬프트를 복사했습니다. AI 새 창에 엑셀과 함께 붙여 넣으세요.', 4000)));
   $('allCsv').onclick = () => {
     const rows = [['번호', '이름', '행동특성 및 종합의견', '창체(자율·자치)', '창체(동아리)', '창체(진로)'].concat(SUBJECTS)];
     M.roster.forEach(s => { const d = M.drafts[s.id] || {}; rows.push([s.no, s.name, (d.haeng || {}).text || '', (d.chang || {}).jayul || '', (d.chang || {}).dong || '', (d.chang || {}).jinro || ''].concat(SUBJECTS.map(x => ((d.subj || {})[x] || {}).text || ''))); });
@@ -1252,6 +1266,82 @@ function yClose(el) {
     const data = { app: 'teacher-master', year: M.year, exportedAt: new Date().toISOString(), settings: Object.assign({}, M.settings, { apiKey: '' }), roster: M.roster, chang: M.chang, album: M.album, drafts: M.drafts, banks: M.banks, daily: M.daily };
     download(M.year + '_교사마스터_백업.json', JSON.stringify(data, null, 1), 'application/json');
   };
+}
+
+/* ---------------- AI 새 창용 엑셀 (이름 없이 번호로) ---------------- */
+function aiPromptSet() { return buildPrompts(Object.assign({}, AI.DEFAULT_LIMITS, M.settings.limits || {}), M.settings.sents || '3~4'); }
+const cut = t => { t = String(t || ''); return t.length > 32000 ? t.slice(0, 32000) + '…' : t; };
+function aiRowsHaeng() {
+  const rows = [['번호', '강점 키워드', '성장이 필요한 점', '추가 메모', '1년 기록 (선생님이 고른 것)']];
+  M.roster.forEach(st => {
+    const H = (M.drafts[st.id] || {}).haeng || {}, sel = H.sel || {};
+    const ev = evidenceList(collect(st)).filter(e => sel[e.id] === undefined ? e.on : sel[e.id]);
+    rows.push([st.no, AI.mask(H.keywords, st), AI.mask(H.growth, st) || '없음', AI.mask(H.memo, st),
+      cut(ev.map(e => '[' + e.kind + (e.date ? ' ' + e.date : '') + '] ' + AI.mask(e.text, st)).join('\n'))]);
+  });
+  return rows;
+}
+function aiRowsChang() {
+  const evs = changEvents().filter(e => e.on);
+  const fmt = arr => arr.map(e => '- ' + (e.date || e.when || '') + ' ' + e.title).join('\n');
+  const rows = [['번호', '자율·자치 활동', '동아리 활동', '동아리 메모', '진로 활동', '개인 기록', '교사 메모']];
+  M.roster.forEach(st => {
+    const C = (M.drafts[st.id] || {}).chang || {}, skip = C.skip || {}, T = transferOf(st);
+    const part = evs.filter(e => skip[e.id] === undefined ? !(absentOn(st, e.date) || (T && e.date && e.date < T.date)) : !skip[e.id]);
+    const p = praiseOf(st), E = collect(st);
+    const personal = [p && p.assignedRole1 ? '1인1역: ' + [p.assignedRole1, p.assignedRole2].filter(Boolean).join(', ') : ''].concat(E.works.filter(w => !w.subject || /창체|자율|동아리|진로/.test(w.subject)).map(w => '작품: ' + w.title + (w.comment ? ' (소감: ' + w.comment.slice(0, 80) + ')' : ''))).filter(Boolean).join('\n');
+    rows.push([st.no, fmt(part.filter(e => e.area === '자율·자치')), fmt(part.filter(e => e.area === '동아리')), AI.mask(C.clubMemo, st), fmt(part.filter(e => e.area === '진로')), AI.mask(personal, st), AI.mask(C.memo, st)]);
+  });
+  return rows;
+}
+function aiRowsSubj(subj, sem) {
+  const items = plansFor(subj, sem), xbank = xlBankFor(subj, sem);
+  const rows = [['번호', '① 수행평가 (수준 → 기준)', '② 엑셀 활동 평어', '③ 포트폴리오 활동 평어', '교사 메모', '전입일']];
+  let any = items.length > 0;
+  M.roster.forEach(st => {
+    const X = ((M.drafts[st.id] || {}).subj || {})[subj] || {}, lv = X.lv || {}, offW = X.offW || {}, offX = X.offX || {}, xlv = X.xlv || {};
+    const T = transferOf(st), td = T && T.date;
+    const xl = xlItems(st.id, subj, sem).filter(i => !offX[i.label]);
+    const xlTxt = xl.map(i => {
+      if (i.text) return '[' + i.label + '] ' + AI.mask(i.text, st);
+      const b = xbank.find(b => b.label === i.label && xlv[b.label] && b.lv[xlv[b.label]]);
+      return '[' + i.label + '] ' + (b ? b.lv[xlv[b.label]] : '(빈칸)');
+    }).concat(xbank.filter(b => xlv[b.label] && b.lv[xlv[b.label]] && !xl.some(i => i.label === b.label)).map(b => '[' + b.label + '] ' + b.lv[xlv[b.label]]));
+    const works = subjWorks(st, subj, sem).filter(w => !offW[w.id] && (!td || !w.date || w.date >= td) && !(w.eval && xl.some(i => i.text && sameText(i.text, w.eval))));
+    const wk = works.filter(w => w.eval || w.comment).map(w => (w.date || '') + ' [' + w.title + '] ' + (w.eval ? AI.mask(w.eval, st) : '(평어 없음)') + (w.comment ? ' / 학생 소감: ' + AI.mask(w.comment.slice(0, 150), st) : ''));
+    const plan = items.filter(p => !(td && beforeTransfer(p.month, td))).map(p => '[' + p.unit + '] ' + p.content + ' — 수준: ' + (lv[p.id] || '미입력') + (lv[p.id] && p.lv && p.lv[lv[p.id]] ? ' → ' + p.lv[lv[p.id]] : ''));
+    if (xlTxt.length || wk.length) any = true;
+    rows.push([st.no, cut(plan.join('\n')), cut(xlTxt.join('\n')), cut(wk.join('\n')), AI.mask(X.memo, st), td || '']);
+  });
+  return any ? rows : null;
+}
+function aiRowsSubjCommon(sem) {
+  const rows = [['과목', '구분', '단원', '내용', '기준 (상 / 중 / 하)']];
+  SUBJECTS.forEach(subj => {
+    plansFor(subj, sem).forEach(p => rows.push([subj, '수행평가', p.unit, p.content + (p.type ? ' (' + p.type + ')' : '') + (p.std ? '\n성취기준: ' + p.std : ''), p.lv ? ['상', '중', '하'].map(k => k + ': ' + (p.lv[k] || '')).join('\n') : '']));
+    xlBankFor(subj, sem).forEach(b => rows.push([subj, '엑셀 수준별 기준', '', b.label, ['상', '중', '하'].map(k => k + ': ' + (b.lv[k] || '')).join('\n')]));
+    unitsFor(subj, sem).forEach(u => rows.push([subj, '단원 주요 활동', u.unit, u.acts.filter(a => !/배울 내용|마무리|단원 도입|살펴보기$/.test(a)).join(', '), '']));
+  });
+  return rows;
+}
+async function exportAiXlsx(sem, kinds) {
+  const X = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  const wb = X.utils.book_new(), P = aiPromptSet();
+  const add = (name, rows, widths) => { const ws = X.utils.aoa_to_sheet(rows); ws['!cols'] = (widths || []).map(w => ({ wch: w })); X.utils.book_append_sheet(wb, ws, name.slice(0, 31)); };
+  add('안내', [['AI 새 창용 평어 자료 — ' + M.year + '학년도' + (kinds.subj ? ' · 교과 ' + sem : '')], ['학생 이름은 지우고 번호로만 구분했습니다. 기록 속 "학생"은 그 학생, "친구"는 다른 학생입니다.'], ['"프롬프트" 시트의 글을 AI 새 창에 이 파일과 함께 붙여 넣으세요. 교과·창체·행발은 따로따로 요청하는 것이 좋습니다.'], ['이 파일에는 학생 기록이 들어 있습니다. 쓰고 나면 지우고, 공유 폴더·GitHub에 올리지 마세요.']], [110]);
+  add('프롬프트', [['구분', '프롬프트']].concat(Object.keys(P).filter(k => kinds[{ 교과: 'subj', 창체: 'chang', 행발: 'haeng' }[k]]).map(k => [k, P[k]])), [8, 140]);
+  if (kinds.haeng) add('행발', aiRowsHaeng(), [6, 22, 22, 22, 110]);
+  if (kinds.chang) {
+    add('창체', aiRowsChang(), [6, 45, 35, 25, 35, 35, 25]);
+    add('창체_공통', [['선생님이 기록한 동아리 활동'], [M.chang.clubNote || '(기록 없음 — 동아리 활동 목록만으로 씁니다)']], [120]);
+  }
+  if (kinds.subj) {
+    let n = 0;
+    SUBJECTS.forEach(subj => { const r = aiRowsSubj(subj, sem); if (r) { add('교과_' + (subj === '학교자율' ? '학교자율시간' : subj), r, [6, 60, 70, 70, 25, 12]); n++; } });
+    add('교과_공통', aiRowsSubjCommon(sem), [10, 16, 22, 80, 60]);
+    if (!n) toast(sem + ' 교과 자료(수행평가·엑셀·포트폴리오 평어)가 없습니다.', 5000);
+  }
+  X.writeFile(wb, M.year + '_AI평어자료' + (kinds.subj ? '_' + sem : '') + '.xlsx');
 }
 
 /* ---------------- 파일 내려받기 ---------------- */
