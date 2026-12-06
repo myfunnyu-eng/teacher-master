@@ -7,8 +7,10 @@ export const DEFAULT_FORBIDDEN = [
   '대회', '수상', '상장', '입상', '인증\\s*(?:시험|제|평가)', '자격증', '공인', '토익', '토플', '텝스', '어학\\s*연수', '해외', '유학', '학원', '과외', '사교육',
   '[가-힣]+대학교', '부모님?의?\\s*직업', '아버지', '어머니', '유네스코', 'UNESCO', 'OECD', 'WHO', 'IMF', '\\bUN\\b', '방과\\s*후\\s*학교', '영재'
 ].join('\n');
-export const DEFAULT_LIMITS = { haeng: 500, subj: 500, chang: 500, jinro: 700 };
-export const LIMIT_LABEL = { haeng: '행동특성 및 종합의견', subj: '교과 세부능력 및 특기사항', chang: '자율·자치/동아리 특기사항', jinro: '진로활동 특기사항' };
+export const DEFAULT_LIMITS = { haeng: 500, subj: 500, chang: 500, dong: 500, jinro: 700 };
+export const LIMIT_LABEL = { haeng: '행동특성 및 종합의견', subj: '교과 세부능력 및 특기사항', chang: '자율·자치활동 특기사항', dong: '동아리활동 특기사항', jinro: '진로활동 특기사항' };
+/** 동아리 글을 학생마다 다르게 쓰도록 돌아가며 주는 초점 */
+export const CLUB_ANGLES = ['활동 과정에서 맡은 역할과 해낸 일', '만든 결과물이나 발표한 내용', '친구들과 협력하며 해낸 일', '새로 익힌 기능이나 방법', '활동에서 느끼고 알게 된 점', '활동을 거듭하며 나아진 점'];
 
 /* ---------- 글자 수 (나이스는 한글 3바이트, 줄바꿈 2바이트) ---------- */
 export function measure(t) {
@@ -255,33 +257,51 @@ export async function draftSubject(st, subj, info) {
 
 /* ---------- 3) 창의적 체험활동 ---------- */
 export async function draftChang(st, info) {
-  const L = M.settings.limits || DEFAULT_LIMITS;
-  const fmt = arr => arr.map(e => '- ' + e.date + ' ' + e.title).join('\n') || '- 없음';
-  if (useDemo()) return { jayul: demoText(info.jayul.slice(0, 3).map(e => e.title + '에 참여'), 300), jinro: info.jinro.length ? demoText(info.jinro.map(e => e.title + '에 참여'), 200) : '' };
+  const L = Object.assign({}, DEFAULT_LIMITS, M.settings.limits || {});
+  const fmt = arr => arr.map(e => '- ' + (e.date || e.when || '') + ' ' + e.title).join('\n') || '- 없음';
+  const dong = info.dong || [], hasClub = !!(dong.length || info.clubNote || info.clubMemo);
+  if (useDemo()) return { jayul: demoText(info.jayul.slice(0, 3).map(e => e.title + '에 참여'), 300),
+    dong: hasClub ? demoText([info.angle ? '(' + info.angle + ')' : ''].concat(String(info.clubNote || '').split(/[.\n]/).filter(s => s.trim()).slice(0, 2), dong.map(e => e.title + '에 참여'), info.clubMemo ? [info.clubMemo] : []), 250) : '',
+    jinro: info.jinro.length ? demoText(info.jinro.map(e => e.title + '에 참여'), 200) : '' };
+  const avoid = (info.avoid || []).filter(Boolean).slice(0, 6);
   const prompt = [
-    '당신은 초등학교 담임교사의 창의적 체험활동 특기사항 작성을 돕는 보조자입니다.',
+    '당신은 초등학교 담임교사의 창의적 체험활동 특기사항 작성을 돕는 보조자입니다. 자율·자치, 동아리, 진로 세 영역을 따로 씁니다.',
     '',
     '[작성 원칙]',
     STYLE,
     '- 활동마다 "무엇을 했고, 그 과정에서 무엇을 느끼거나 배웠는지"를 학생 개인의 모습이 드러나게 한두 문장으로 씁니다.',
     '- 같은 반 다른 학생과 문장이 똑같아지지 않도록 활동의 초점과 표현을 다양하게 고릅니다.',
     '- 학생 개인 기록이 있으면 그 활동과 연결해 구체적으로 씁니다. 없으면 활동의 의미 중심으로 씁니다.',
-    '- 자율·자치/동아리 글은 공백 포함 ' + L.chang + '자 이내, 진로 글은 ' + L.jinro + '자 이내로 씁니다. 활동이 많으면 중요한 활동을 골라 씁니다.',
+    '- 자율·자치 글은 공백 포함 ' + L.chang + '자 이내, 동아리 글은 ' + L.dong + '자 이내, 진로 글은 ' + L.jinro + '자 이내로 씁니다. 활동이 많으면 중요한 활동을 골라 씁니다.',
+    '- 동아리 활동은 자율·자치 글에 넣지 않고 동아리 글에만 씁니다.',
     '',
-    styleBlock('chang', info.jayul.concat(info.jinro).map(e => e.title.split(/\s/)[0])),
+    hasClub ? [
+      '[동아리 글 쓰는 법]',
+      '- 아래 [선생님이 기록한 동아리 활동]이 바탕입니다. 기록에 없는 활동은 지어내지 않습니다.',
+      '- 같은 동아리 학생들의 글이 서로 다르게 보이도록, 이 학생은 기록 가운데 일부 활동을 골라 순서와 문장 구조, 낱말을 바꿔 씁니다. 기록 문장을 그대로 옮기지 않습니다.',
+      info.angle ? '- 이 학생 글의 초점: ' + info.angle + '. 이 초점을 중심으로 쓰되 기록에 있는 사실 안에서 씁니다.' : '',
+      info.clubMemo ? '- [이 학생 동아리 메모]가 있으면 꼭 넣어 이 학생만의 모습을 드러냅니다.' : '',
+      avoid.length ? '- 아래는 이미 다른 학생에게 쓴 동아리 글입니다. 첫머리, 문장 구조, 핵심 표현이 이 글들과 겹치지 않게 씁니다.\n' + avoid.map(t => '  · ' + mask(t, st)).join('\n') : ''
+    ].filter(Boolean).join('\n') : '',
+    '',
+    styleBlock('chang', info.jayul.concat(info.jinro, dong).map(e => e.title.split(/\s/)[0])),
     schoolGuide('chang', '학교 창의적 체험활동 평가 계획 — 평가 관점 참고'),
-    '[자율·자치 / 동아리 활동 (학생이 참여한 행사)]\n' + fmt(info.jayul),
+    '[자율·자치 활동 (학생이 참여한 행사)]\n' + fmt(info.jayul),
+    '',
+    '[동아리 활동 (학생이 참여한 행사)]\n' + fmt(dong),
+    info.clubNote ? '[선생님이 기록한 동아리 활동]\n' + mask(info.clubNote, st) : '',
+    info.clubMemo ? '[이 학생 동아리 메모] ' + mask(info.clubMemo, st) : '',
     '',
     '[진로 활동 (학생이 참여한 행사)]\n' + fmt(info.jinro),
     '',
     info.personal ? '[학생 개인 기록]\n' + mask(info.personal, st) : '',
     info.memo ? '[교사 메모] ' + mask(info.memo, st) : '',
     '',
-    '아래 JSON 형식으로만 답하세요. 진로 활동이 없으면 jinro는 빈 문자열로 둡니다.',
-    '{"jayul": "자율·자치/동아리 특기사항", "jinro": "진로활동 특기사항"}'
+    '아래 JSON 형식으로만 답하세요. 동아리나 진로 자료가 없으면 그 칸은 빈 문자열로 둡니다.',
+    '{"jayul": "자율·자치활동 특기사항", "dong": "동아리활동 특기사항", "jinro": "진로활동 특기사항"}'
   ].filter(x => x !== '').join('\n');
   const j = parseJson(await callAI(prompt, true));
-  return { jayul: clean(j.jayul), jinro: clean(j.jinro) };
+  return { jayul: clean(j.jayul), dong: clean(j.dong), jinro: clean(j.jinro) };
 }
 
 /* ---------- 5) 하루 기록 → 학부모 칭찬 문자 본문 (여러 학생을 한 번에) ---------- */

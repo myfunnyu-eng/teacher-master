@@ -1015,9 +1015,10 @@ function changEvents() {
     .concat((M.chang.extra || []).map(x => Object.assign({ extra: true }, x)));
 }
 function yChang(el) {
-  const sub = route.c === 'events' ? 'events' : 'students';
-  el.innerHTML = `<div class="row" style="margin-bottom:10px"><a class="btn sm ${sub === 'events' ? 'pri' : ''}" href="#year/chang/events">① 활동 고르기</a><a class="btn sm ${sub === 'students' ? 'pri' : ''}" href="#year/chang">② 학생별 평어</a></div><div id="cv"></div>`;
+  const sub = ['events', 'club'].includes(route.c) ? route.c : 'students';
+  el.innerHTML = `<div class="row" style="margin-bottom:10px"><a class="btn sm ${sub === 'events' ? 'pri' : ''}" href="#year/chang/events">① 활동 고르기</a><a class="btn sm ${sub === 'club' ? 'pri' : ''}" href="#year/chang/club">② 동아리 기록</a><a class="btn sm ${sub === 'students' ? 'pri' : ''}" href="#year/chang">③ 학생별 평어</a></div><div id="cv"></div>`;
   if (sub === 'events') return changEventsView($('cv'));
+  if (sub === 'club') return clubView($('cv'));
   const L = Object.assign({}, AI.DEFAULT_LIMITS, M.settings.limits || {});
   const evs = changEvents().filter(e => e.on);
   route.b = 'chang';
@@ -1030,29 +1031,62 @@ function yChang(el) {
     box.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">${esc(st.name)} · 참여 활동</h3><span class="tag">${part.filter(e => e.in).length}/${part.length}</span><span class="sp"></span><button class="btn" id="cb">빈 학생 모두 초안</button><button class="btn pri" id="cg" ${C.locked ? 'disabled' : ''}>🤖 AI 초안 만들기</button></div>
       <p class="small muted" style="margin:6px 0">결석한 날의 행사는 원다이어리 출결을 보고 자동으로 뺐습니다. 체크를 바꾸면 이 학생에게만 적용됩니다.</p>
       ${AREAS.map(a => { const list = part.filter(e => e.area === a); return list.length ? `<h4>${a}</h4>` + list.map(e => `<label class="ev ${e.in ? '' : 'off'}"><input type="checkbox" data-pe="${esc(e.id)}" ${e.in ? 'checked' : ''}><span class="d">${esc(e.date || (e.when || '').slice(0, 12))}</span><span class="tx">${esc(e.title)} ${e.absent ? '<span class="tag warn">결석</span>' : ''}${e.pre ? '<span class="tag gray">전입 전</span>' : ''}</span></label>`).join('') : ''; }).join('') || '<div class="empty">고른 활동이 없습니다. <a href="#year/chang/events">① 활동 고르기</a>에서 활동을 골라 주세요.</div>'}
-      <label class="f">교사 메모 (선택)</label><input type="text" id="cm" value="${esc(C.memo || '')}" placeholder="예: 동아리에서 소품 제작을 맡아 꼼꼼하게 완성함">
+      <label class="f">동아리 메모</label>${(M.chang.clubNote || '').trim() ? '<div class="small muted" style="margin:0 0 4px">선생님 동아리 기록을 바탕으로 이 학생에 맞게 바꿔 씁니다. <a href="#year/chang/club">기록 보기·고치기</a></div>' : '<div class="small muted" style="margin:0 0 4px">아직 동아리 기록이 없습니다. <a href="#year/chang/club">② 동아리 기록</a>에 먼저 적어 주세요.</div>'}
+      <input type="text" id="cdm" value="${esc(C.clubMemo || '')}" placeholder="이 학생 동아리 메모 (선택) 예: 소품 제작을 맡아 완성함">
+      <label class="f">교사 메모 (선택)</label><input type="text" id="cm" value="${esc(C.memo || '')}" placeholder="예: 학급 회의에서 규칙 정하기 의견을 냄">
       ${personal ? '<p class="small muted" style="margin-top:6px">함께 참고할 개인 기록: ' + esc(personal.replace(/\n/g, ' / ')) + '</p>' : ''}</div>
-      <div class="card"><div class="row"><h3 style="margin:0">자율·자치 / 동아리</h3>${C.locked ? '<span class="tag">확정</span>' : ''}<span class="sp"></span><button class="btn sm" id="c1">복사</button><button class="btn sm" id="clk">${C.locked ? '확정 풀기' : '확정'}</button></div>${editorHtml('cj', C.jayul, L.chang, C.locked, 130)}
+      <div class="card"><div class="row"><h3 style="margin:0">자율·자치</h3>${C.locked ? '<span class="tag">확정</span>' : ''}<span class="sp"></span><button class="btn sm" id="c1">복사</button><button class="btn sm" id="clk">${C.locked ? '확정 풀기' : '확정'}</button></div>${editorHtml('cj', C.jayul, L.chang, C.locked, 120)}
+      <div class="row" style="margin-top:12px"><h3 style="margin:0">동아리</h3><span class="sp"></span><button class="btn sm" id="cd1" ${C.locked ? 'disabled' : ''} title="동아리 글만 다시 씁니다">🤖 동아리만 다시</button><button class="btn sm" id="c3">복사</button></div>${editorHtml('cdg', C.dong, L.dong, C.locked, 100)}
       <div class="row" style="margin-top:12px"><h3 style="margin:0">진로</h3><span class="sp"></span><button class="btn sm" id="c2">복사</button></div>${editorHtml('cr', C.jinro, L.jinro, C.locked, 100)}</div>`;
     box.querySelectorAll('[data-pe]').forEach(c => c.onchange = () => { const e = part.find(x => x.id === c.dataset.pe); C.skip[e.id] = !c.checked; c.closest('.ev').classList.toggle('off', !c.checked); saveDraft(st.id); });
     $('cm').onchange = () => { C.memo = $('cm').value; saveDraft(st.id); };
     bindEditor($('cj'), L.chang, v => { C.jayul = v; C.text = v; saveDraft(st.id); });
     bindEditor($('cr'), L.jinro, v => { C.jinro = v; saveDraft(st.id); });
-    $('c1').onclick = () => copy(C.jayul); $('c2').onclick = () => copy(C.jinro);
+    bindEditor($('cdg'), L.dong, v => { C.dong = v; saveDraft(st.id); });
+    $('cdm').onchange = () => { C.clubMemo = $('cdm').value; saveDraft(st.id); };
+    $('c1').onclick = () => copy(C.jayul); $('c2').onclick = () => copy(C.jinro); $('c3').onclick = () => copy(C.dong);
+    $('cd1').onclick = async () => { busy('AI가 동아리 글을 쓰는 중...', 50); try { await genChang(st, evs, true, true); } catch (e) { toast(e.message, 6000); } busy(null); render(); };
     $('clk').onclick = () => { C.locked = !C.locked; saveDraft(st.id, true); render(); };
     $('cg').onclick = async () => { busy('AI가 창체 초안을 쓰는 중...', 50); try { await genChang(st, evs); } catch (e) { toast(e.message, 6000); } busy(null); render(); };
     $('cb').onclick = () => batch('chang', '창체', s => genChang(s, evs));
   });
 }
-async function genChang(st, evs) {
+/** onlyClub: 동아리 글만 바꿈 (자율·자치·진로는 그대로) */
+async function genChang(st, evs, onlyClub, shuffle) {
   const C = D(st.id).chang = D(st.id).chang || {}; C.skip = C.skip || {};
   const T = transferOf(st);
   const part = evs.filter(e => C.skip[e.id] === undefined ? !(absentOn(st, e.date) || (T && e.date && e.date < T.date)) : !C.skip[e.id]);
   const p = praiseOf(st), E = collect(st);
   const personal = [p && p.assignedRole1 ? '1인1역: ' + [p.assignedRole1, p.assignedRole2].filter(Boolean).join(', ') : '', E.works.filter(w => !w.subject || /창체|자율|동아리|진로/.test(w.subject)).map(w => '작품: ' + w.title + (w.comment ? ' (소감: ' + w.comment.slice(0, 80) + ')' : '')).join('\n')].filter(Boolean).join('\n');
-  const r = await AI.draftChang(st, { jayul: part.filter(e => e.area !== '진로'), jinro: part.filter(e => e.area === '진로'), personal, memo: C.memo });
-  pushHist(C, C.jayul); C.jayul = r.jayul; C.text = r.jayul; C.jinro = r.jinro;
+  // 다른 학생 동아리 글(이름 없음)과 겹치지 않게: 최근 글 몇 개를 넘기고, 학생마다 초점을 돌려 가며 줌
+  const others = M.roster.filter(s => s.id !== st.id).map(s => ((M.drafts[s.id] || {}).chang || {})).filter(c => c.dong).sort((a, b) => (b.dongAt || 0) - (a.dongAt || 0)).map(c => c.dong);
+  const idx = Math.max(0, M.roster.findIndex(s => s.id === st.id));
+  const r = await AI.draftChang(st, { jayul: part.filter(e => e.area === '자율·자치'), dong: part.filter(e => e.area === '동아리'), jinro: part.filter(e => e.area === '진로'),
+    clubNote: M.chang.clubNote || '', clubMemo: C.clubMemo || '', avoid: others, angle: AI.CLUB_ANGLES[(idx + (shuffle ? Math.floor(Math.random() * 5) + 1 : 0)) % AI.CLUB_ANGLES.length], personal, memo: C.memo });
+  if (onlyClub) { C.dong = r.dong; }
+  else { pushHist(C, C.jayul); C.jayul = r.jayul; C.text = r.jayul; C.dong = r.dong; C.jinro = r.jinro; }
+  C.dongAt = Date.now();
   await saveDraft(st.id, true);
+}
+function clubView(el) {
+  const evs = changEvents().filter(e => e.on && e.area === '동아리');
+  el.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">동아리 활동 기록 (반 공통)</h3><span class="sp"></span><button class="btn pri" id="clubSave">저장</button></div>
+    <p class="small muted" style="margin:6px 0">한 해 동아리에서 한 활동을 날짜나 차시별로 적어 주세요. 학생마다 이 기록에서 몇 가지를 골라 순서·문장·낱말을 바꾸고, 초점(역할, 결과물, 협력, 익힌 기능, 느낀 점, 나아진 점)을 돌려 가며 서로 다른 글로 씁니다. 학생 이름은 적지 마세요. 학생별 특별한 모습은 ③ 학생별 평어의 "동아리 메모"에 적습니다.</p>
+    <textarea id="clubNote" style="min-height:220px" placeholder="예)\n동아리명: 그림책 만들기부\n4월: 좋아하는 그림책을 소개하고 줄거리 바꾸어 쓰기\n5월: 모둠별로 이야기 구성하고 장면 나누기\n7월: 수채 물감으로 장면 그림 그리기\n10월: 완성한 그림책을 1학년 동생들에게 읽어 주기">${esc(M.chang.clubNote || '')}</textarea>
+    ${evs.length ? '<p class="small muted" style="margin:8px 0 0">① 활동 고르기에서 "동아리"로 고른 행사 ' + evs.length + '개도 함께 씁니다: ' + evs.map(e => esc(e.title)).join(', ') + '</p>' : ''}</div>
+    <div class="card"><div class="row"><h3 style="margin:0">동아리 글만 모두 다시 쓰기</h3><span class="sp"></span><button class="btn" id="clubAll">확정 안 한 학생 모두</button></div>
+    <p class="small muted" style="margin:6px 0 0">자율·자치와 진로 글은 그대로 두고 동아리 글만 새로 씁니다. 앞 학생 글과 겹치지 않게 차례로 씁니다.</p></div>`;
+  $('clubSave').onclick = async () => { M.chang.clubNote = $('clubNote').value; await saveYear({ chang: M.chang }); toast('동아리 기록을 저장했습니다.'); };
+  $('clubAll').onclick = async () => {
+    M.chang.clubNote = $('clubNote').value; await saveYear({ chang: M.chang });
+    if (!M.chang.clubNote.trim() && !evs.length) return toast('동아리 기록을 먼저 적어 주세요.');
+    const t = M.roster.filter(s => !((M.drafts[s.id] || {}).chang || {}).locked);
+    if (!confirm('동아리 글을 ' + t.length + '명 새로 씁니다. 진행할까요?')) return;
+    const all = changEvents().filter(e => e.on);
+    stopFlag = false; let ok = 0;
+    for (let i = 0; i < t.length && !stopFlag; i++) { busy('동아리 글 (' + (i + 1) + '/' + t.length + ')', Math.round(i / t.length * 100), t[i].name, true); try { await genChang(t[i], all, true); ok++; } catch (e) { toast(e.message, 12000); if (/한도|키가 없/.test(e.message)) break; } }
+    busy(null); toast(ok + '명 동아리 글을 썼습니다.'); render();
+  };
 }
 function changEventsView(el) {
   const evs = changEvents();
@@ -1065,7 +1099,7 @@ function changEventsView(el) {
   const collectConf = () => {
     const conf = {}; const extra = [];
     evs.forEach((e, i) => { const on = el.querySelector('[data-on="' + i + '"]').checked, area = el.querySelector('[data-ar="' + i + '"]').value; if (e.extra) extra.push({ id: e.id, date: e.date, title: e.title, area, on }); else conf[e.id] = { on, area }; });
-    M.chang = { events: conf, extra };
+    M.chang = Object.assign(M.chang || {}, { events: conf, extra });
   };
   $('evSave').onclick = async () => { collectConf(); await saveYear({ chang: M.chang }); toast('저장했습니다.'); render(); };
   $('nadd').onclick = async () => {
@@ -1124,7 +1158,7 @@ function albumHtml(st) {
   }
   if (O.roles && E.p && (E.p.roles.length || E.p.missions.length)) out.push(`<h2>맡은 역할과 도전</h2><div class="chips">${E.p.roles.map(r => '<span>🧹 ' + esc(r.text.split(' (')[0]) + '</span>').join('')}${E.p.missions.map(m => '<span>🎯 ' + esc(m.text.split(' (')[0]) + '</span>').join('')}${E.p.speech ? '<span>🙋 발표 ' + E.p.speech + '회</span>' : ''}</div>`);
   if (O.subj) { const s = d.subj || {}; const rows = Object.keys(s).filter(k => s[k] && s[k].text); if (rows.length) out.push('<h2>교과 학습</h2>' + rows.map(k => '<p><b>' + esc(k) + '</b> ' + esc(s[k].text) + '</p>').join('')); }
-  if (O.chang && d.chang && (d.chang.jayul || d.chang.jinro)) out.push('<h2>창의적 체험활동</h2><p>' + esc(d.chang.jayul || '') + '</p>' + (d.chang.jinro ? '<p>' + esc(d.chang.jinro) + '</p>' : ''));
+  if (O.chang && d.chang && (d.chang.jayul || d.chang.dong || d.chang.jinro)) out.push('<h2>창의적 체험활동</h2><p>' + esc(d.chang.jayul || '') + '</p>' + (d.chang.dong ? '<p>' + esc(d.chang.dong) + '</p>' : '') + (d.chang.jinro ? '<p>' + esc(d.chang.jinro) + '</p>' : ''));
   if (O.haeng && d.haeng && d.haeng.text) out.push('<h2>행동 특성 및 종합 의견</h2><p>' + esc(d.haeng.text) + '</p>');
   return '<div class="album">' + out.join('') + '</div>';
 }
@@ -1150,8 +1184,8 @@ function yClose(el) {
     <p class="small muted">백업 파일에는 학생 기록이 들어 있습니다. 선생님 컴퓨터나 개인 드라이브에만 보관하고 GitHub·공유 폴더에는 올리지 마세요.</p></div>
   <div class="note">📌 <b>연말 마감 계획</b> — 학부모용 PDF를 보내고 백업을 받은 뒤, 포트폴리오 사진을 비우면 다음 해에도 Firebase 무료 범위 안에서 쓸 수 있습니다. 사진 비우기는 되돌릴 수 없어 선생님 확인을 받은 뒤 따로 만들 예정입니다.</div>`;
   $('allCsv').onclick = () => {
-    const rows = [['번호', '이름', '행동특성 및 종합의견', '창체(자율·자치/동아리)', '창체(진로)'].concat(SUBJECTS)];
-    M.roster.forEach(s => { const d = M.drafts[s.id] || {}; rows.push([s.no, s.name, (d.haeng || {}).text || '', (d.chang || {}).jayul || '', (d.chang || {}).jinro || ''].concat(SUBJECTS.map(x => ((d.subj || {})[x] || {}).text || ''))); });
+    const rows = [['번호', '이름', '행동특성 및 종합의견', '창체(자율·자치)', '창체(동아리)', '창체(진로)'].concat(SUBJECTS)];
+    M.roster.forEach(s => { const d = M.drafts[s.id] || {}; rows.push([s.no, s.name, (d.haeng || {}).text || '', (d.chang || {}).jayul || '', (d.chang || {}).dong || '', (d.chang || {}).jinro || ''].concat(SUBJECTS.map(x => ((d.subj || {})[x] || {}).text || ''))); });
     downloadCsv(M.year + '_평어모음.csv', rows);
   };
   $('bk').onclick = () => {
