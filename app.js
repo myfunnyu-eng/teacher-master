@@ -2,7 +2,7 @@
  * app.js : 화면 (트리 메뉴 · 기초데이터 · 앱별 방 · 연말 종합)
  * ===================================================================== */
 import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store } from './data.js';
-import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder } from './model.js';
+import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder, parseGradeSheets } from './model.js';
 import * as AI from './ai.js';
 import * as DY from './daily.js';
 
@@ -103,6 +103,8 @@ async function loadYear() {
   M.drafts = await store.list('tm/y' + M.year + '/drafts');
   M.banks = await store.list('tm/banks/items');
   M.ignoreNames = (y && y.ignoreNames) || [];
+  M.xlBank = (y && y.xlBank) || {};
+  M.xlMeta = (y && y.xlMeta) || {};
   M.daily = await store.list('tm/y' + M.year + '/daily');
   await syncRoster();
 }
@@ -778,6 +780,50 @@ function semOf(date) { const m = Number(String(ymd(date)).slice(5, 7)); return !
 function subjWorks(st, subj, sem) {
   return collect(st).works.filter(w => (w.subject || '').replace(/\s/g, '').indexOf(subj.replace('학교자율', '자율')) >= 0 && (sem === '전체' || !semOf(w.date) || semOf(w.date) === sem));
 }
+/** 엑셀로 불러온 이 학생·교과의 활동 평어 (학기별로 저장, '전체'면 두 학기 모두) */
+function xlItems(sid, subj, sem) {
+  const x = ((D(sid).xl || {})[subj]) || {};
+  return sem === '전체' ? (x['1학기'] || []).concat(x['2학기'] || []) : (x[sem] || []);
+}
+/** 두 평어가 사실상 같은 글인지 (엑셀에 포트폴리오 평어를 옮겨 적은 경우를 한 번만 쓰려고) */
+function sameText(a, b) {
+  const n = t => String(t || '').replace(/[^가-힣A-Za-z0-9]/g, '');
+  const x = n(a), y = n(b); if (!x || !y) return false;
+  if (x.includes(y.slice(0, 30)) || y.includes(x.slice(0, 30))) return true;
+  const bg = t => { const s = new Set(); for (let i = 0; i < t.length - 1; i++) s.add(t.slice(i, i + 2)); return s; };
+  const A = bg(x), B = bg(y); let c = 0; A.forEach(g => { if (B.has(g)) c++; });
+  return c / Math.min(A.size, B.size) > 0.6;
+}
+function xlBankFor(subj, sem) {
+  const b = M.xlBank || {};
+  return (sem === '전체' ? (b['1학기'] || []).concat(b['2학기'] || []) : (b[sem] || [])).filter(x => x.subj === subj);
+}
+async function readXlsx(f) {
+  const X = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  const wb = X.read(await f.arrayBuffer());
+  return wb.SheetNames.map(n => ({ name: n, rows: X.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: '', raw: false }) }));
+}
+/** 교과 평어 엑셀 불러오기: 학생별 활동 평어 → 각 학생 초안 문서(xl), 수준별 기준 평어 → 학년도 문서(xlBank) */
+async function importGradeXlsx(f, sem) {
+  const r = parseGradeSheets(await readXlsx(f));
+  if (!r.students.length && !r.bank.length) throw new Error('읽을 평어를 찾지 못했습니다. [번호 · 이름] 머리글 줄과 그 위 교과 줄이 있는지 확인해 주세요.');
+  const subjs = Array.from(new Set(r.cols.map(c => c.subj).concat(r.bank.map(b => b.subj))));
+  const miss = []; let n = 0;
+  for (const s of r.students) {
+    const st = findStudent(s.name) || guessStudent(s.name, M.roster);
+    if (!st) { miss.push(s.name); continue; }
+    const d = D(st.id); d.xl = d.xl || {};
+    subjs.forEach(sj => { d.xl[sj] = d.xl[sj] || {}; d.xl[sj][sem] = s.items.filter(i => i.subj === sj).map(i => ({ label: i.label, score: i.score, text: i.text })); });
+    await saveDraft(st.id, true); n++;
+  }
+  if (r.bank.length) {
+    const keep = (M.xlBank[sem] || []).filter(b => !r.bank.some(x => x.subj === b.subj && x.label === b.label));
+    M.xlBank[sem] = keep.concat(r.bank);
+  }
+  M.xlMeta[sem] = { file: f.name, at: Date.now(), n, subjs };
+  await saveYear({ xlBank: M.xlBank, xlMeta: M.xlMeta });
+  return { n, miss, subjs, acts: r.cols.length, bank: r.bank.length };
+}
 function ySubj(el) {
   const subj = route.c && SUBJECTS.includes(route.c) ? route.c : (M.lastSubj || '국어'); M.lastSubj = subj;
   const sem = curSem();
@@ -789,28 +835,34 @@ function ySubj(el) {
   const sents = M.settings.sents || '3~4';
   const rowsInfo = M.roster.map(s => {
     const d = D(s.id); d.subj = d.subj || {}; const X = d.subj[subj] = d.subj[subj] || {};
-    X.lv = X.lv || {}; X.offW = X.offW || {};
+    X.lv = X.lv || {}; X.offW = X.offW || {}; X.offX = X.offX || {}; X.xlv = X.xlv || {};
     const T = transferOf(s);
-    return { s, X, T, works: subjWorks(s, subj, sem).filter(w => !T || !w.date || w.date >= T.date) };
+    return { s, X, T, works: subjWorks(s, subj, sem).filter(w => !T || !w.date || w.date >= T.date), xl: xlItems(s.id, subj, sem) };
   });
   const withEval = rowsInfo.filter(r => r.works.some(w => w.eval)).length;
+  const withXl = rowsInfo.filter(r => r.xl.length).length;
+  const xbank = xlBankFor(subj, sem);
+  const xmeta = M.xlMeta[sem];
   el.innerHTML = `<div class="row" style="margin-bottom:10px">${SUBJECTS.map(x => `<a class="btn sm ${x === subj ? 'pri' : ''}" href="#year/subj/${encodeURIComponent(x)}">${x === '학교자율' ? '학교자율시간' : x}</a>`).join('')}</div>
   <div class="card"><div class="row"><h3 style="margin:0">${subj === '학교자율' ? '학교자율시간' : subj} · 최종 평어</h3><span class="sp"></span>
     <select id="ssem" style="width:100px">${SEMS.map(x => `<option ${x === sem ? 'selected' : ''}>${x}</option>`).join('')}</select>
     <select id="ssent" style="width:120px">${['2~3', '3~4', '4~5'].map(n => `<option value="${n}" ${sents === n ? 'selected' : ''}>${n}문장</option>`).join('')}</select>
-    <button class="btn sm" id="paste">수준 붙여넣기</button><button class="btn sm" id="csv">CSV</button><button class="btn sm" id="sr" title="확정하지 않은 학생의 평어를 모두 새로 씁니다. 이전 글은 되돌리기로 돌아갈 수 있습니다.">모두 다시 쓰기</button><button class="btn sm pri" id="sb">빈 학생 모두 AI 초안</button></div>
-    <p class="small muted" style="margin:8px 0 0">① 포트폴리오 활동 평어: ${withEval}/${rowsInfo.length}명에게 있음 &nbsp;② 평가계획(수행평가): ${items.length}개 ${items.length ? '' : '— <a href="#base/plan">기초데이터 → 교과 평가계획</a>에서 불러오세요'} &nbsp;③ 단원별 주요 활동: 교육과정 ${units.length}단원 · 포트폴리오 수업 ${pfClasses.length}개 · 원다이어리 수업 기록 ${lessons.length}건
+    <label class="btn sm" title="학생별 활동 평어가 담긴 엑셀(번호·이름 + 교과별 열)을 이 학기 자료로 불러옵니다">엑셀 평어 불러오기<input type="file" id="xlf" accept=".xlsx,.xls" class="hidden"></label><button class="btn sm" id="paste">수준 붙여넣기</button><button class="btn sm" id="csv">CSV</button><button class="btn sm" id="sr" title="확정하지 않은 학생의 평어를 모두 새로 씁니다. 이전 글은 되돌리기로 돌아갈 수 있습니다.">모두 다시 쓰기</button><button class="btn sm pri" id="sb">빈 학생 모두 AI 초안</button></div>
+    <p class="small muted" style="margin:8px 0 0">① 포트폴리오 활동 평어: ${withEval}/${rowsInfo.length}명에게 있음 &nbsp;· 엑셀 활동 평어: ${withXl}/${rowsInfo.length}명${xmeta ? ' <span title="' + esc(xmeta.file) + '">(' + esc(xmeta.file.slice(0, 24)) + ', ' + new Date(xmeta.at).toLocaleDateString() + ')</span>' : ''}${xbank.length ? ' · 엑셀 수준별 기준 ' + xbank.length + '개' : ''} &nbsp;② 평가계획(수행평가): ${items.length}개 ${items.length ? '' : '— <a href="#base/plan">기초데이터 → 교과 평가계획</a>에서 불러오세요'} &nbsp;③ 단원별 주요 활동: 교육과정 ${units.length}단원 · 포트폴리오 수업 ${pfClasses.length}개 · 원다이어리 수업 기록 ${lessons.length}건
     ${(M.banks['subj_' + subj] || {}).text ? ' · 문장 은행 ✓' : ''}</p>
     ${items.length ? `<details style="margin-top:8px"><summary class="small"><b>이번 ${sem} 수행평가 ${items.length}개</b> — 평어에 반드시 들어갑니다</summary>${items.map((p, i) => `<div class="ev"><span class="d">${esc(p.month)}</span><span class="tx"><b>${i + 1}. ${esc(p.content)}</b> <span class="muted small">[${esc(p.unit)}] ${esc(p.type)}</span>${p.lv && p.lv.상 ? '<div class="small muted">상: ' + esc(p.lv.상) + '</div>' : ''}</span></div>`).join('')}</details>` : ''}
     <div id="pasteBox" class="hidden" style="margin-top:10px"><textarea id="pasteTa" placeholder="엑셀에서 [이름 · 수행평가1 수준 · 수행평가2 수준 ...] 순서로 복사해 붙여 넣으세요 (수준: 상/중/하)"></textarea><button class="btn sm pri" id="pasteGo" style="margin-top:6px">적용</button></div></div>
-  ${rowsInfo.map(({ s, X, T, works }) => {
+  ${rowsInfo.map(({ s, X, T, works, xl }) => {
+    const bankNeed = xbank.filter(b => !xl.some(i => i.label === b.label && i.text));
     const pre = p => T && beforeTransfer(p.month, T.date);
     const cov = items.map(p => pre(p) || covered(X.text, p));
     return `<div class="card"><div class="grid g2">
     <div><div class="row"><b>${s.no}. ${esc(s.name)}</b><span class="tag blue">활동 평어 ${works.filter(w => w.eval).length}</span>${T ? '<span class="tag gold" title="' + esc(T.memo || '명부에 넣은 전입일') + '">' + T.date.slice(5).replace('-', '.') + ' 전입 (' + T.src + ')</span>' : ''}${X.locked ? '<span class="tag">확정</span>' : ''}</div>
       ${T ? `<div class="small muted" style="margin:6px 0 2px">전입 전 수행평가와 수업은 빼고 씁니다. 이전 학교 기록이 있으면 넣어 주세요. AI가 그 뒤에 이어 붙일 내용만 겹치지 않게 씁니다.</div><textarea data-prev="${s.id}" style="min-height:40px" placeholder="이전 학교 기록 (나이스에 이미 있는 이 교과 글, 선택)">${esc(X.prev || '')}</textarea>` : ''}
       ${items.length ? '<div class="row small" style="margin:8px 0 4px">' + items.map((p, i) => pre(p) ? `<span class="tag gray" title="${esc(p.content)}">${i + 1} 전입 전</span>` : `<label class="row" style="gap:3px" title="${esc(p.content)}">${i + 1}<select data-lv="${s.id}" data-p="${esc(p.id)}" style="width:62px;padding:3px 4px"><option value="">-</option>${['상', '중', '하'].map(l => `<option ${X.lv[p.id] === l ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`).join('') + '</div>' : ''}
-      ${works.length ? works.map(w => `<label class="ev ${X.offW[w.id] ? 'off' : ''}"><input type="checkbox" data-w="${s.id}" data-wid="${esc(w.id)}" ${X.offW[w.id] ? '' : 'checked'}><span class="d">${esc((w.date || '').slice(5))}</span><span class="tx"><b>${esc(w.title)}</b> ${w.eval ? esc(w.eval) : '<span class="muted">(활동 평어 없음)</span>'}</span></label>`).join('') : '<div class="small muted" style="margin:6px 0">이 학기 포트폴리오 활동이 없습니다. 평가계획·단원 활동으로 작성합니다.</div>'}
+      ${works.length ? works.map(w => `<label class="ev ${X.offW[w.id] ? 'off' : ''}"><input type="checkbox" data-w="${s.id}" data-wid="${esc(w.id)}" ${X.offW[w.id] ? '' : 'checked'}><span class="d">${esc((w.date || '').slice(5))}</span><span class="tx"><b>${esc(w.title)}</b> ${w.eval && xl.some(i => sameText(i.text, w.eval)) ? '<span class="tag gray" title="엑셀에 같은 평어가 있어 엑셀 쪽 하나만 AI에 보냅니다">엑셀과 같음</span> ' : ''}${w.eval ? esc(w.eval) : '<span class="muted">(활동 평어 없음)</span>'}</span></label>`).join('') : (xl.length ? '' : '<div class="small muted" style="margin:6px 0">이 학기 포트폴리오 활동이 없습니다. 평가계획·단원 활동으로 작성합니다.</div>')}
+      ${xl.map(i => `<label class="ev ${X.offX[i.label] ? 'off' : ''}"><input type="checkbox" data-x="${s.id}" data-xl="${esc(i.label)}" ${X.offX[i.label] ? '' : 'checked'}><span class="d">엑셀${i.score ? ' ' + esc(i.score) : ''}</span><span class="tx"><b>${esc(i.label)}</b> ${esc(i.text)}</span></label>`).join('')}
+      ${bankNeed.length ? '<div class="row small" style="margin:6px 0 2px;flex-wrap:wrap">' + bankNeed.map(b => `<label class="row" style="gap:3px" title="엑셀 수준별 기준 평어: ${esc(b.label)}">${esc(b.label.slice(0, 18))}<select data-xv="${s.id}" data-xb="${esc(b.label)}" style="width:62px;padding:3px 4px"><option value="">-</option>${['상', '중', '하'].filter(l => b.lv[l]).map(l => `<option ${X.xlv[b.label] === l ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`).join('') + '</div>' : ''}
       <textarea data-memo="${s.id}" style="min-height:44px;margin-top:6px" placeholder="교사 메모 (선택)">${esc(X.memo || '')}</textarea></div>
     <div><textarea data-tx="${s.id}" style="min-height:150px" ${X.locked ? 'readonly' : ''}>${esc(X.text || '')}</textarea>
       <div class="row"><span class="cwrap">${counterHtml(X.text, limit)}</span><span class="sp"></span><button class="btn sm" data-g="${s.id}" ${X.locked ? 'disabled' : ''}>🤖 초안</button>${(X.hist || []).some(h => h.text !== X.text) && !X.locked ? '<button class="btn sm" data-u="' + s.id + '" title="바로 전 초안으로 되돌립니다">이전 글</button>' : ''}<button class="btn sm" data-c="${s.id}">복사</button><button class="btn sm" data-l="${s.id}">${X.locked ? '확정 풀기' : '확정'}</button></div>
@@ -823,6 +875,19 @@ function ySubj(el) {
   $('ssent').onchange = () => { M.settings.sents = $('ssent').value; store.set('tm/settings', M.settings); };
   el.querySelectorAll('[data-lv]').forEach(x => x.onchange = () => { R(x.dataset.lv).X.lv[x.dataset.p] = x.value; saveDraft(x.dataset.lv); });
   el.querySelectorAll('[data-w]').forEach(x => x.onchange = () => { R(x.dataset.w).X.offW[x.dataset.wid] = !x.checked; x.closest('.ev').classList.toggle('off', !x.checked); saveDraft(x.dataset.w); });
+  el.querySelectorAll('[data-x]').forEach(x => x.onchange = () => { R(x.dataset.x).X.offX[x.dataset.xl] = !x.checked; x.closest('.ev').classList.toggle('off', !x.checked); saveDraft(x.dataset.x); });
+  el.querySelectorAll('[data-xv]').forEach(x => x.onchange = () => { R(x.dataset.xv).X.xlv[x.dataset.xb] = x.value; saveDraft(x.dataset.xv); });
+  $('xlf').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    if (sem === '전체') return toast('먼저 오른쪽 위에서 1학기 또는 2학기를 고른 뒤 불러와 주세요.', 5000);
+    busy('엑셀 평어를 읽는 중...', 30);
+    try {
+      const r = await importGradeXlsx(f, sem);
+      busy(null);
+      toast(sem + ' 엑셀 평어: ' + r.n + '명 · ' + r.subjs.map(x => x === '학교자율' ? '학교자율시간' : x).join(', ') + ' · 활동 ' + r.acts + '개' + (r.bank ? ' · 수준별 기준 ' + r.bank + '개' : '') + (r.miss.length ? ' — 명부에 없는 이름 ' + r.miss.length + '명(' + r.miss.join(', ') + ')은 건너뛰었습니다.' : ''), 9000);
+      render();
+    } catch (err) { busy(null); toast(err.message, 7000); }
+  };
   el.querySelectorAll('[data-memo]').forEach(x => x.onchange = () => { R(x.dataset.memo).X.memo = x.value; saveDraft(x.dataset.memo); });
   el.querySelectorAll('[data-prev]').forEach(x => x.onchange = () => { R(x.dataset.prev).X.prev = x.value.trim(); saveDraft(x.dataset.prev); });
   el.querySelectorAll('[data-tx]').forEach(x => bindEditor(x, limit, v => { R(x.dataset.tx).X.text = v; saveDraft(x.dataset.tx); }));
@@ -834,7 +899,8 @@ function ySubj(el) {
     const tm = td ? monthOrder(Number(td.slice(5, 7))) : 0;
     const res = await AI.draftSubject(r.s, subj, {
       items: items.filter(p => !(td && beforeTransfer(p.month, td))).map(p => Object.assign({}, p, { level: r.X.lv[p.id] || '' })),
-      memo: r.X.memo, works: r.works.filter(w => !r.X.offW[w.id]),
+      memo: r.X.memo, works: r.works.filter(w => !r.X.offW[w.id] && !(w.eval && r.xl.some(i => !r.X.offX[i.label] && sameText(i.text, w.eval)))),
+      xl: r.xl.filter(i => i.text && !r.X.offX[i.label]).concat(xbank.filter(b => r.X.xlv[b.label] && b.lv[r.X.xlv[b.label]] && !r.xl.some(i => i.label === b.label && i.text)).map(b => ({ label: b.label, text: b.lv[r.X.xlv[b.label]] }))),
       lessons: lessons.filter(l => after(l.date)), pfClasses: pfClasses.filter(c => after(c.date)),
       units: units.filter(u => !td || !u.month || !beforeTransfer(u.month, td)),
       transfer: td ? { date: td, prev: r.X.prev || '' } : null, sents: M.settings.sents || '3~4' });

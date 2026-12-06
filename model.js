@@ -380,3 +380,67 @@ export function currDate(when) {
   const mo = Number(m[1]), y = mo < 3 ? M.year + 1 : M.year;
   return y + '-' + String(mo).padStart(2, '0') + '-' + String(m[2]).padStart(2, '0');
 }
+
+/* ---------------- 교과 평어 엑셀 (학생별 활동 평어 + 수준별 기준 평어) ----------------
+ * 시트 모양: [번호 · 이름] 열이 있는 머리글 줄, 그 위 줄에 교과 이름(병합 칸은 왼쪽 값을 이어 씀)
+ *  - 점수 열(숫자) 다음에 오는 평어 열은 같은 활동으로 묶음
+ *  - "교과 · 항목 · 수준 · 평어" 머리글이 있는 시트는 상·중·하 기준 평어로 읽음 */
+function xlSubj(v) {
+  const k = String(v || '').replace(/\s/g, '');
+  if (!k) return '';
+  if (/자율/.test(k)) return '학교자율';
+  return SUBJECTS.find(s => k.indexOf(s) >= 0) || '';
+}
+function xlLabel(h, subj) {
+  let t = String(h || '').replace(/\s+/g, ' ').trim();
+  if (t.indexOf('|') >= 0) t = t.split('|').map(x => x.trim()).filter(x => x && !/이름/.test(x)).sort((a, b) => b.length - a.length)[0] || '';
+  t = t.replace(/\]?\s*교과\s*평어$/, '').replace(/\s*평어$/, '').replace(/교과학습발달사항\s*초안/, '').replace(/^[\[\]\s]+|[\[\]\s]+$/g, '').trim();
+  return t || (subj === '학교자율' ? '학교자율시간' : subj);
+}
+const isNum = v => v !== '' && v !== null && v !== undefined && !isNaN(Number(String(v).trim()));
+export function parseGradeSheets(sheets) {
+  const students = [], bank = [], cols = [];
+  sheets.forEach(({ rows }) => {
+    rows = rows.map(r => (r || []).map(c => (c === null || c === undefined ? '' : String(c).trim())));
+    const hi = rows.findIndex(r => r.some(c => c === '이름' || c === '성명'));
+    const bh = rows.findIndex(r => r.includes('교과') && r.includes('수준') && r.some(c => /평어/.test(c)));
+    if (bh >= 0 && (hi < 0 || bh <= hi)) {
+      const h = rows[bh], ci = { s: h.indexOf('교과'), i: h.indexOf('항목'), l: h.indexOf('수준'), t: h.findIndex(c => /평어/.test(c)) };
+      rows.slice(bh + 1).forEach(r => {
+        const subj = xlSubj(r[ci.s]), lv = String(r[ci.l] || '').trim(), text = r[ci.t];
+        if (!subj || !/^(상|중|하)$/.test(lv) || !text) return;
+        const label = String(r[ci.i] || '').replace(/\s+/g, ' ').trim() || subj;
+        let b = bank.find(x => x.subj === subj && x.label === label);
+        if (!b) bank.push(b = { subj, label, lv: {} });
+        b.lv[lv] = text;
+      });
+      return;
+    }
+    if (hi < 0) return;
+    const H = rows[hi], nameC = H.findIndex(c => c === '이름' || c === '성명'), noC = H.indexOf('번호');
+    const body = rows.slice(hi + 1).filter(r => r[nameC] && !/^(이름|성명)$/.test(r[nameC]));
+    // 교과 줄: 머리글 위 줄들 중 교과 이름이 가장 많은 줄
+    let subjRow = [];
+    for (let k = hi - 1; k >= 0 && k >= hi - 3; k--) { const n = rows[k].filter(xlSubj).length; if (n > subjRow.filter(xlSubj).length) subjRow = rows[k]; }
+    let last = '';
+    const subjOf = H.map((h, c) => { const s = xlSubj(subjRow[c]) || (c > nameC && !subjRow[c] ? last : xlSubj(subjRow[c])); if (c > nameC) last = s || last; return s; });
+    const local = [];
+    for (let c = nameC + 1; c < H.length; c++) {
+      const subj = subjOf[c] || xlSubj(H[c]); if (!subj) continue;
+      const vals = body.map(r => r[c] || '').filter(Boolean);
+      if (!vals.length && !H[c]) continue;
+      const numeric = vals.length && vals.every(isNum);
+      if (numeric || (!vals.length && /단원$/.test(H[c]) && /평어/.test(H[c + 1] || ''))) continue; // 점수 열은 다음 평어 열에 붙임
+      let label = xlLabel(H[c], subj);
+      const prevNum = c - 1 > nameC && subjOf[c - 1] === subj && body.every(r => !r[c - 1] || isNum(r[c - 1])) && body.some(r => r[c - 1]);
+      if (local.some(x => x.subj === subj && x.label === label)) { let n = 2; while (local.some(x => x.subj === subj && x.label === label + ' (' + n + ')')) n++; label += ' (' + n + ')'; }
+      local.push({ c, subj, label, scoreC: prevNum ? c - 1 : -1 });
+    }
+    local.forEach(x => cols.push({ subj: x.subj, label: x.label }));
+    body.forEach(r => {
+      const items = local.map(x => ({ subj: x.subj, label: x.label, score: x.scoreC >= 0 ? r[x.scoreC] || '' : '', text: r[x.c] || '' })).filter(x => x.text);
+      if (items.length) students.push({ no: noC >= 0 ? r[noC] : '', name: r[nameC], items });
+    });
+  });
+  return { students, bank, cols };
+}
