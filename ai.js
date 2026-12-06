@@ -1,0 +1,227 @@
+/* =====================================================================
+ * ai.js : AI 초안 작성 (학생 이름은 보내지 않음), 기재요령 점검, 글자 수
+ * ===================================================================== */
+import { M, nameKey } from './model.js';
+
+export const DEFAULT_FORBIDDEN = [
+  '대회', '수상', '상장', '입상', '인증\\s*(?:시험|제|평가)', '자격증', '공인', '토익', '토플', '텝스', '어학\\s*연수', '해외', '유학', '학원', '과외', '사교육',
+  '[가-힣]+대학교', '부모님?의?\\s*직업', '아버지', '어머니', '유네스코', 'UNESCO', 'OECD', 'WHO', 'IMF', '\\bUN\\b', '방과\\s*후\\s*학교', '영재'
+].join('\n');
+export const DEFAULT_LIMITS = { haeng: 500, subj: 500, chang: 500, jinro: 700 };
+export const LIMIT_LABEL = { haeng: '행동특성 및 종합의견', subj: '교과 세부능력 및 특기사항', chang: '자율·자치/동아리 특기사항', jinro: '진로활동 특기사항' };
+
+/* ---------- 글자 수 (나이스는 한글 3바이트, 줄바꿈 2바이트) ---------- */
+export function measure(t) {
+  t = String(t || ''); let b = 0;
+  for (const ch of t) { const c = ch.codePointAt(0); b += ch === '\n' ? 2 : c < 128 ? 1 : 3; }
+  return { chars: [...t].length, bytes: b };
+}
+
+/* ---------- 점검: 금지어, 이름, 문체 ---------- */
+export function check(text, limitChars) {
+  const t = String(text || ''), out = [];
+  const lines = String(M.settings.forbidden || DEFAULT_FORBIDDEN).split('\n').map(s => s.trim()).filter(Boolean);
+  lines.forEach(src => { let re; try { re = new RegExp(src, 'g'); } catch (e) { return; } const m = t.match(re); if (m) out.push({ lv: 'red', msg: '기재 금지 의심: ' + Array.from(new Set(m)).join(', ') }); });
+  M.roster.forEach(s => { [s.name].concat(s.aliases || []).forEach(n => { if (n && n.length >= 2 && t.indexOf(n) >= 0) out.push({ lv: 'red', msg: '학생 이름 포함: ' + n }); }); });
+  if (/\n/.test(t)) out.push({ lv: 'gold', msg: '줄바꿈 있음' });
+  if (/이 학생|본 학생|위 학생|해당 학생/.test(t)) out.push({ lv: 'gold', msg: '"이 학생" 같은 주어 사용' });
+  if (/[A-Za-z]{3,}/.test(t.replace(/UNESCO|OECD|WHO|IMF/g, ''))) out.push({ lv: 'gold', msg: '영문 포함' });
+  if (/[“”"'‘’]/.test(t) && !/‘[^’]+’/.test(t)) out.push({ lv: 'gold', msg: '따옴표 확인' });
+  const sents = t.split(/(?<=\.)\s+/).filter(s => s.trim());
+  const bad = sents.filter(s => !/(함|임|됨|음|짐|봄|냄|섬|줌|김|늚|있음|없음|보임|돋보임|기대됨)\.\s*$/.test(s.trim()));
+  if (sents.length && bad.length) out.push({ lv: 'gold', msg: '문장 끝맺음 확인 ' + bad.length + '곳 (~함. ~임. 형태 권장)' });
+  if (limitChars) { const c = measure(t).chars; if (c > limitChars) out.push({ lv: 'red', msg: '글자 수 초과 (' + c + '/' + limitChars + '자)' }); }
+  return out;
+}
+
+/* ---------- 이름 가리기: 대상 학생 → "학생", 다른 학생 → "친구" ---------- */
+export function mask(text, target) {
+  let t = String(text || '');
+  const list = [];
+  M.roster.forEach(s => [s.name].concat(s.aliases || []).forEach(n => { n = String(n || '').trim(); if (n.length >= 2) list.push({ n, me: s === target }); }));
+  M.roster.forEach(s => { const n = String(s.name || '').trim(); if (n.length === 3) list.push({ n: n.slice(1), me: s === target, given: true }); });
+  list.sort((a, b) => b.n.length - a.n.length);
+  list.forEach(x => {
+    const re = x.given ? new RegExp(x.n + '(이가|이는|이를|이의|이도|이와|이랑|이)?(?=[\\s,.!?~)]|$)', 'g') : new RegExp(x.n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
+    const w = x.me ? '학생' : '친구';
+    const J = x.me ? { 이가: '이', 이는: '은', 이를: '을', 이의: '의', 이도: '도', 이와: '과', 이랑: '이랑', 이: '이' } : { 이가: '가', 이는: '는', 이를: '를', 이의: '의', 이도: '도', 이와: '와', 이랑: '랑', 이: '가' };
+    t = t.replace(re, (m, p) => w + (p ? J[p] : ''));
+  });
+  return t;
+}
+
+/* ---------- AI 호출 ---------- */
+export function apiKey() {
+  return String(M.settings.apiKey || (M.pf && M.pf.geminiKey) || (M.diary && M.diary.settings && M.diary.settings.hk_api_key) || '').trim();
+}
+export function keySource() {
+  if (String(M.settings.apiKey || '').trim()) return '통합앱 설정';
+  if (M.pf && M.pf.geminiKey) return '포트폴리오 설정에서 가져옴';
+  if (M.diary && M.diary.settings && M.diary.settings.hk_api_key) return '원다이어리 설정에서 가져옴';
+  return '';
+}
+const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+async function callAI(prompt, wantJson) {
+  const key = apiKey();
+  if (!key) throw new Error('AI 키가 없습니다. [기초데이터 → 연결·설정]에서 Gemini API 키를 넣어 주세요.');
+  if (/^sk-/.test(key)) {
+    const r = await fetch('https://api.openai.com/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+      body: JSON.stringify({ model: 'gpt-4o-mini', temperature: 0.8, messages: [{ role: 'user', content: prompt }], response_format: wantJson ? { type: 'json_object' } : undefined }) });
+    if (!r.ok) throw new Error('AI 오류 ' + r.status + ': ' + (await r.text()).slice(0, 200));
+    return (await r.json()).choices[0].message.content;
+  }
+  const models = (M.settings.models ? String(M.settings.models).split(',').map(s => s.trim()).filter(Boolean) : []).concat(GEMINI_MODELS);
+  let last = null;
+  for (const mdl of models) {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + mdl + ':generateContent', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: Object.assign({ temperature: 0.8 }, wantJson ? { responseMimeType: 'application/json' } : {}) })
+    });
+    if (r.status === 404) { last = '모델 없음: ' + mdl; continue; }
+    if (r.status === 429) throw new Error('AI 사용 한도에 걸렸습니다. 1분쯤 뒤에 다시 시도해 주세요.');
+    if (!r.ok) throw new Error('AI 오류 ' + r.status + ': ' + (await r.text()).slice(0, 200));
+    const j = await r.json(), c = j.candidates && j.candidates[0];
+    if (!c || !c.content) throw new Error('AI가 결과를 돌려주지 않았습니다.');
+    return c.content.parts.filter(p => !p.thought).map(p => p.text || '').join('');
+  }
+  throw new Error(last || 'AI 호출 실패');
+}
+function parseJson(s) {
+  s = String(s || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+  try { return JSON.parse(s); } catch (e) { const m = s.match(/\{[\s\S]*\}/); if (m) return JSON.parse(m[0]); throw new Error('AI 답을 읽지 못했습니다. 다시 시도해 주세요.'); }
+}
+const clean = t => String(t || '').replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').replace(/^["'“”\s]+|["'“”\s]+$/g, '').trim();
+
+const STYLE = [
+  '- 대한민국 초등학교 학교생활기록부 문체로 씁니다. 문장 끝은 "~함.", "~임.", "~보임.", "~기대됨." 등 명사형 종결로 맺습니다.',
+  '- 학생 이름이나 "이 학생", "학생은" 같은 주어를 쓰지 않고 생략합니다.',
+  '- 한 문단으로 쓰고 줄바꿈·번호·글머리표·따옴표·영문을 쓰지 않습니다.',
+  '- 자료에 없는 사실, 수치, 상황을 지어내지 않습니다.',
+  '- 다음은 기재 금지: 대회·수상·인증시험·자격증·어학연수·해외활동·사교육·특정 대학/기관/상호명·부모의 직업이나 사회경제적 지위 암시, 결석 사유나 질병 등 민감 정보.'
+].join('\n');
+function bankSample(kind, keys, n) {
+  const lines = String((M.banks[kind] || {}).text || '').split('\n').map(s => s.split('\t').pop().trim()).filter(s => s.length > 15);
+  if (!lines.length) return '';
+  const ks = (keys || []).filter(Boolean);
+  const scored = lines.map(l => ({ l, s: ks.reduce((a, k) => a + (l.indexOf(k) >= 0 ? 1 : 0), 0) + Math.random() * 0.5 }));
+  scored.sort((a, b) => b.s - a.s);
+  return scored.slice(0, n || 6).map(x => '- ' + x.l).join('\n');
+}
+function styleBlock(kind, keys) {
+  const s = bankSample(kind, keys, 6);
+  const own = String(M.settings['tone_' + kind] || '').trim();
+  return (own ? '[선생님 작성 지침]\n' + own + '\n\n' : '') + (s ? '[문체 참고 예시 — 표현을 그대로 베끼지 말고 문체만 참고]\n' + s + '\n\n' : '');
+}
+
+/* ---------- 체험 모드: 키가 없으면 자료를 이어 붙인 예시 문장 ---------- */
+function demoText(parts, limit) {
+  const t = parts.filter(Boolean).map(p => String(p).replace(/[.。]\s*$/, '') + '함.').join(' ').replace(/함함\./g, '함.');
+  return '[체험용 예시] ' + t.slice(0, (limit || 500) - 12);
+}
+const useDemo = () => M.demoMode && !apiKey();
+
+/* ---------- 1) 행동특성 및 종합의견 ---------- */
+export async function draftHaeng(st, evidence, opt) {
+  const limit = (M.settings.limits || DEFAULT_LIMITS).haeng;
+  const used = evidence.filter(e => e.on);
+  if (!used.length && !opt.keywords && !opt.growth) throw new Error('포함된 근거가 없습니다. 근거를 하나 이상 체크하거나 키워드를 적어 주세요.');
+  if (useDemo()) return { text: demoText([opt.keywords, ...used.slice(0, 4).map(e => e.text.split(':').pop())], limit), basis: used.slice(0, 4).map(e => e.id) };
+  const ev = used.map(e => '- (' + e.id + ') [' + e.kind + (e.date ? ' ' + e.date : '') + '] ' + mask(e.text, st)).join('\n');
+  const prompt = [
+    '당신은 초등학교 담임교사의 생활기록부 "행동특성 및 종합의견" 작성을 돕는 보조자입니다.',
+    '아래 1년 동안의 기록을 종합하여 학생의 인성·학습 태도·교우 관계·성장 과정을 균형 있게 담은 글을 쓰세요.',
+    '',
+    '[작성 원칙]',
+    STYLE,
+    '- 우선순위: 담임교사 키워드·의견 > 관찰일지 > 칭찬·역할·미션 등 누적 기록 > 작품 기록.',
+    '- 구체적인 행동 사례를 근거로 특성을 서술하고(예: 어떤 상황에서 어떻게 행동함), 막연한 칭찬만 나열하지 않습니다.',
+    '- 부족한 점은 "~한다면 더욱 성장할 것으로 기대됨"처럼 성장 가능성으로 순화하여 마지막에 짧게 씁니다.',
+    '- "지도 기록"은 직접 쓰지 말고 성장 방향을 제시할 때만 완곡하게 참고합니다.',
+    '- 공백 포함 ' + Math.round(limit * 0.88) + '~' + limit + '자로 쓰고 ' + limit + '자를 넘기지 않습니다.',
+    opt.tone ? '- 글의 분위기: ' + opt.tone : '',
+    '',
+    styleBlock('haeng', (opt.keywords || '').split(/[,\s]+/)),
+    '[담임교사 키워드(강점)] ' + (mask(opt.keywords, st) || '없음'),
+    '[성장이 필요한 점] ' + (mask(opt.growth, st) || '없음'),
+    opt.memo ? '[추가 메모] ' + mask(opt.memo, st) : '',
+    '',
+    '[1년 기록 — 괄호 안은 근거 번호]',
+    ev,
+    '',
+    '아래 JSON 형식으로만 답하세요.',
+    '{"text": "완성된 행동특성 및 종합의견 한 문단", "basis": ["실제로 반영한 근거 번호들"]}'
+  ].filter(x => x !== '').join('\n');
+  const j = parseJson(await callAI(prompt, true));
+  return { text: clean(j.text), basis: Array.isArray(j.basis) ? j.basis.map(String) : [] };
+}
+
+/* ---------- 2) 교과 세부능력 및 특기사항 ---------- */
+export async function draftSubject(st, subj, info) {
+  const limit = (M.settings.limits || DEFAULT_LIMITS).subj;
+  if (useDemo()) return { text: demoText([info.memo, ...(info.works || []).map(w => w.title + ' 활동에 참여')], Math.min(limit, 250)) };
+  const works = (info.works || []).map(w => '- ' + w.date + ' ' + w.title + (w.comment ? ' / 학생 소감: ' + mask(w.comment.slice(0, 200), st) : '') + (w.eval ? ' / 교사 평가: ' + mask(w.eval, st) : '')).join('\n');
+  const units = Array.from(new Set((info.lessons || []).map(l => l.text))).slice(0, 25).join(', ');
+  const prompt = [
+    '당신은 초등학교 교사의 "' + subj + '" 교과 세부능력 및 특기사항 작성을 돕는 보조자입니다.',
+    '',
+    '[작성 원칙]',
+    STYLE,
+    '- 성취기준과 관련된 구체적 학습 활동과 그 활동에서 드러난 학생의 지식·기능·태도를 씁니다.',
+    '- 성취 수준에 맞게 쓰되, 낮은 수준이어도 노력과 성장 가능성 중심으로 긍정적으로 표현합니다.',
+    '- 공백 포함 ' + Math.round((info.len || 250) * 0.8) + '~' + Math.min(info.len || 250, limit) + '자로 씁니다.',
+    '',
+    styleBlock('subj_' + subj, units.split(', ').slice(0, 5)),
+    '[성취 수준] ' + (info.level || '미입력'),
+    '[교사 메모·관찰] ' + (mask(info.memo, st) || '없음'),
+    units ? '[이 교과에서 배운 내용(학급 공통)] ' + units : '',
+    works ? '[학생의 이 교과 작품·평가 기록]\n' + works : '',
+    '',
+    '아래 JSON 형식으로만 답하세요. {"text": "완성된 문단"}'
+  ].filter(x => x !== '').join('\n');
+  return { text: clean(parseJson(await callAI(prompt, true)).text) };
+}
+
+/* ---------- 3) 창의적 체험활동 ---------- */
+export async function draftChang(st, info) {
+  const L = M.settings.limits || DEFAULT_LIMITS;
+  const fmt = arr => arr.map(e => '- ' + e.date + ' ' + e.title).join('\n') || '- 없음';
+  if (useDemo()) return { jayul: demoText(info.jayul.slice(0, 3).map(e => e.title + '에 참여'), 300), jinro: info.jinro.length ? demoText(info.jinro.map(e => e.title + '에 참여'), 200) : '' };
+  const prompt = [
+    '당신은 초등학교 담임교사의 창의적 체험활동 특기사항 작성을 돕는 보조자입니다.',
+    '',
+    '[작성 원칙]',
+    STYLE,
+    '- 활동마다 "무엇을 했고, 그 과정에서 무엇을 느끼거나 배웠는지"를 학생 개인의 모습이 드러나게 한두 문장으로 씁니다.',
+    '- 같은 반 다른 학생과 문장이 똑같아지지 않도록 활동의 초점과 표현을 다양하게 고릅니다.',
+    '- 학생 개인 기록이 있으면 그 활동과 연결해 구체적으로 씁니다. 없으면 활동의 의미 중심으로 씁니다.',
+    '- 자율·자치/동아리 글은 공백 포함 ' + L.chang + '자 이내, 진로 글은 ' + L.jinro + '자 이내로 씁니다. 활동이 많으면 중요한 활동을 골라 씁니다.',
+    '',
+    styleBlock('chang', info.jayul.concat(info.jinro).map(e => e.title.split(/\s/)[0])),
+    '[자율·자치 / 동아리 활동 (학생이 참여한 행사)]\n' + fmt(info.jayul),
+    '',
+    '[진로 활동 (학생이 참여한 행사)]\n' + fmt(info.jinro),
+    '',
+    info.personal ? '[학생 개인 기록]\n' + mask(info.personal, st) : '',
+    info.memo ? '[교사 메모] ' + mask(info.memo, st) : '',
+    '',
+    '아래 JSON 형식으로만 답하세요. 진로 활동이 없으면 jinro는 빈 문자열로 둡니다.',
+    '{"jayul": "자율·자치/동아리 특기사항", "jinro": "진로활동 특기사항"}'
+  ].filter(x => x !== '').join('\n');
+  const j = parseJson(await callAI(prompt, true));
+  return { jayul: clean(j.jayul), jinro: clean(j.jinro) };
+}
+
+/* ---------- 4) 학부모용 앨범의 담임 편지 초안 ---------- */
+export async function draftLetter(st, summary) {
+  if (useDemo()) return '[체험용 예시] 한 해 동안 ' + summary.slice(0, 80) + ' 모습을 보여 주어 고마웠어요. 앞으로도 지금처럼 밝게 자라길 응원합니다.';
+  const prompt = [
+    '초등학교 담임교사가 학년 말에 학생과 학부모에게 건네는 짧은 편지를 쓰세요.',
+    '- 학생에게 직접 말하듯 따뜻한 존댓말(해요체)로 4~6문장, 300자 안팎.',
+    '- 아래 기록에 있는 구체적인 모습 2~3가지를 언급하고, 내년을 응원하며 마무리합니다.',
+    '- 이름은 "학생" 자리에 [이름]이라고 씁니다. 자료에 없는 일은 지어내지 않습니다.',
+    '',
+    '[한 해 기록 요약]', mask(summary, st),
+    '', '편지 본문만 출력하세요.'
+  ].join('\n');
+  return String(await callAI(prompt, false)).trim().replace(/\[이름\]/g, st.name.length === 3 ? st.name.slice(1) : st.name);
+}

@@ -1,0 +1,231 @@
+/* =====================================================================
+ * model.js : 학생 명부 맞추기, 학생 1명의 1년 자료 모으기, 체험용 예시 자료
+ * ===================================================================== */
+export const M = {
+  year: 2026, settings: {}, diary: null, praise: null, pf: null,
+  roster: [], drafts: {}, banks: {}, loadedAt: null, errors: {}
+};
+
+export const SUBJECTS = ['국어', '수학', '사회', '과학', '영어', '도덕', '음악', '미술', '체육', '학교자율'];
+
+export const nameKey = n => String(n || '').replace(/\s+/g, '').replace(/[^가-힣A-Za-z]/g, '');
+const str = v => (v === null || v === undefined) ? '' : String(v);
+const isDate = v => /^\d{4}-\d{2}-\d{2}/.test(str(v));
+export function ymd(v) {
+  const s = str(v).trim();
+  let m = s.match(/(\d{4})[-./년\s]+(\d{1,2})[-./월\s]+(\d{1,2})/);
+  if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+  return '';
+}
+export function yearRange() {
+  const y = M.year;
+  return { start: M.settings.start || (y + '-03-01'), end: M.settings.end || ((y + 1) + '-02-28') };
+}
+export function inYear(d) {
+  const v = ymd(d); if (!v) return true;
+  const r = yearRange(); return v >= r.start && v <= r.end;
+}
+
+/* ---------------- 명부 ---------------- */
+function rosterFromDiary() {
+  const rows = (M.diary && M.diary.sheets['학생명부']) || [];
+  if (rows.length < 2) return [];
+  const h = rows[0].map(str);
+  const ni = h.findIndex(x => /이름|성명/.test(x)), no = h.findIndex(x => /번호/.test(x)), gi = h.findIndex(x => /성별/.test(x));
+  if (ni < 0) return [];
+  return rows.slice(1).filter(r => {
+    const n = str(r[ni]).trim(); return n && !/^(name|names|이름|성명)$/i.test(n);
+  }).map((r, i) => ({ no: Number(r[no]) || i + 1, name: str(r[ni]).trim(), gender: gi >= 0 ? str(r[gi]) : '' }));
+}
+export function autoRoster() {
+  let list = rosterFromDiary();
+  if (!list.length && M.praise) list = M.praise.students.map((s, i) => ({ no: Number(s.num) || i + 1, name: str(s.name).trim(), gender: s.gender || '' })).filter(s => s.name);
+  if (!list.length && M.pf) {
+    const seen = new Set(); M.pf.works.forEach(w => { const k = nameKey(w.name); if (k && !seen.has(k)) { seen.add(k); list.push({ no: list.length + 1, name: w.name.trim(), gender: '' }); } });
+  }
+  list.sort((a, b) => a.no - b.no);
+  return list.map((s, i) => ({ id: 's' + Date.now().toString(36) + i, no: s.no, name: s.name, gender: s.gender, aliases: [] }));
+}
+export function matcher(st) {
+  const keys = new Set([st.name].concat(st.aliases || []).map(nameKey).filter(Boolean));
+  return n => keys.has(nameKey(n));
+}
+export function findStudent(name) {
+  const k = nameKey(name); if (!k) return null;
+  return M.roster.find(s => [s.name].concat(s.aliases || []).some(x => nameKey(x) === k)) || null;
+}
+/** 다른 앱에 있는데 명부와 이어지지 않은 이름들 */
+export function unmatchedNames() {
+  const out = [];
+  const add = (src, n) => { const v = str(n).trim(); if (v && !findStudent(v) && !out.some(o => o.src === src && nameKey(o.name) === nameKey(v))) out.push({ src, name: v }); };
+  if (M.praise) M.praise.students.forEach(s => add('칭찬밭', s.name));
+  if (M.pf) M.pf.works.filter(w => inYear(w.date)).forEach(w => add('포트폴리오', w.name));
+  if (M.diary) (M.diary.sheets['관찰일지_DB'] || []).slice(1).forEach(r => str(r[1]).split(',').forEach(n => add('원다이어리 관찰일지', n)));
+  return out;
+}
+
+/* ---------------- 원다이어리 표 ---------------- */
+function sheet(name) { return (M.diary && M.diary.sheets[name]) || []; }
+export function schoolEvents() {
+  return sheet('학교행사').filter(r => isDate(r[0])).map((r, i) => ({ id: 'e' + (str(r[6]) || i).replace(/[^A-Za-z0-9]/g, '').slice(-16) + i, date: ymd(r[0]), title: str(r[1]).trim(), category: str(r[4]).trim() }))
+    .filter(e => e.title && inYear(e.date)).sort((a, b) => a.date.localeCompare(b.date));
+}
+export function lessonsBySubject() {
+  const out = {};
+  sheet('주간/일일기록_DB').slice(1).forEach(r => {
+    if (!inYear(r[0])) return;
+    const subj = str(r[2]).trim(), c = str(r[3]).trim(); if (!subj || !c) return;
+    (out[subj] = out[subj] || []).push({ date: ymd(r[0]), text: c });
+  });
+  return out;
+}
+export function attendanceOf(st) {
+  const m = matcher(st);
+  return sheet('출결_DB').slice(1).filter(r => m(r[1]) && inYear(r[0])).map(r => ({
+    date: ymd(r[0]), end: ymd(r[6]) || ymd(r[0]), status: str(r[2]).trim(), reason: str(r[3]).trim(), days: Number(r[7]) || 1
+  }));
+}
+export function absentOn(st, date) {
+  return attendanceOf(st).some(a => /결석/.test(a.status) && date >= a.date && date <= a.end);
+}
+
+/* ---------------- 칭찬밭 ---------------- */
+export function praiseOf(st) {
+  if (!M.praise) return null;
+  const m = matcher(st);
+  return M.praise.students.find(p => m(p.name)) || null;
+}
+function countTrue(map) {
+  let n = 0, t = 0;
+  Object.keys(map || {}).forEach(k => { if (isDate(k) && !inYear(k)) return; t++; const v = map[k]; if (v === true || v === 1 || v === 'O' || (v && typeof v === 'object' && (v.done || v.ok || v.checked))) n++; });
+  return { n, t };
+}
+
+/* ---------------- 학생 1명의 1년 자료 ---------------- */
+export function collect(st) {
+  const m = matcher(st);
+  const E = { obs: [], att: attendanceOf(st), uni: [], aiOld: null, p: null, works: [], ev: [] };
+  sheet('관찰일지_DB').slice(1).forEach((r, i) => {
+    const who = str(r[1]).split(',').map(x => x.trim());
+    if (who.some(m) && inYear(r[0])) E.obs.push({ id: 'o:' + (str(r[3]) || i), date: ymd(r[0]), text: str(r[2]).trim(), group: who.length > 1 });
+  });
+  let uniHeads = {}; try { uniHeads = JSON.parse((M.diary && M.diary.settings.hk_uni_headers) || '{}') || {}; } catch (e) {}
+  sheet('범용기록_DB').slice(1).forEach((r, i) => {
+    if (!m(r[4])) return;
+    const topic = str(r[2]).trim(), hs = uniHeads[topic] || [], parts = [];
+    for (let c = 0; c < 20; c++) { const v = str(r[6 + c]).trim(); if (v) parts.push((str(hs[c]).trim() || '칸' + (c + 1)) + ': ' + v); }
+    const note = str(r[26]).trim(); if (note) parts.push('비고: ' + note);
+    const done = /^(O|TRUE|1|V|✔|✓|ㅇ)$/i.test(str(r[5]).trim());
+    E.uni.push({ id: 'u:' + i, date: ymd(r[0]) || ymd(r[1]), topic, text: '[' + topic + '] ' + (done ? '완료' : '미완료') + (parts.length ? ' / ' + parts.join(' / ') : '') });
+  });
+  const ai = sheet('AI평가_DB'); let heads = [];
+  try { heads = JSON.parse((M.diary && M.diary.settings.hk_ai_headers) || '[]') || []; } catch (e) {}
+  const ar = ai.slice(1).find(r => m(r[0]));
+  if (ar) {
+    const ops = []; for (let k = 1; k <= 10; k++) { const t = str(ar[k]).trim(); if (t) ops.push({ id: 'op:' + k, label: str(heads[k - 1]).trim() || ('의견' + k), text: t }); }
+    E.aiOld = { ops, text: str(ar[11]).trim() };
+  }
+  const p = praiseOf(st);
+  if (p) {
+    const cfg = (M.praise && M.praise.config) || {};
+    const angel = (p.angelReasons || []).filter(a => inYear(a.date)).map((a, i) => ({ id: 'a:' + (a.id || i), date: ymd(a.date), text: str(a.reason) + (a.note ? ' (' + a.note + ')' : '') }));
+    const red = (p.redCardReasons || []).filter(a => a && inYear(a.date)).map((a, i) => ({ id: 'r:' + (a.id || i), date: ymd(a.date), text: str(a.reason || a.text || a) + (a.note ? ' (' + a.note + ')' : '') }));
+    const mis = {}; (p.missionHistory || []).filter(x => inYear(x.date)).forEach(x => { const k = str(x.category || '미션'); (mis[k] = mis[k] || []).push(str(x.title)); });
+    const roles = []; (p.roleLog || []).forEach((r, i) => { if (r.role) roles.push({ id: 'role:' + i, text: r.role + (r.from ? ' (' + r.from + (r.to ? '~' + r.to : '~') + ')' : '') }); });
+    [p.assignedRole1, p.assignedRole2].forEach((r, i) => { if (r && !roles.some(x => x.text.indexOf(r) === 0)) roles.push({ id: 'role:now' + i, text: r + ' (현재)' }); });
+    const hw = Object.keys(p.homeworkCheck || {}).filter(k => p.homeworkCheck[k]).length, hwT = (cfg.homeworkList || []).length;
+    E.p = {
+      angel, red, roles,
+      missions: Object.keys(mis).map(k => ({ id: 'm:' + k, text: k + ' ' + mis[k].length + '회' + (mis[k].length ? ' (예: ' + Array.from(new Set(mis[k])).slice(0, 3).join(', ') + ')' : '') })),
+      speech: Number(p.speechCount) || 0, angelCount: Number(p.angelCount) || angel.length, points: Number(p.accumulatedPoints) || 0,
+      morning: countTrue(p.morningDailyCheck), roleCheck: countTrue(p.roleDailyCheck), zero: countTrue(p.zeroWasteDailyCheck),
+      homework: { n: hw, t: Math.max(hwT, hw) }
+    };
+  }
+  if (M.pf) E.works = M.pf.works.filter(w => m(w.name) && inYear(w.date || (w.createdAt && new Date(w.createdAt).toISOString()))).sort((a, b) => str(a.date).localeCompare(str(b.date)));
+  return E;
+}
+
+/** 행동발달 평어 근거 목록 (id, 종류, 날짜, 내용, 기본 포함 여부) */
+export function evidenceList(E) {
+  const L = [];
+  if (E.aiOld) E.aiOld.ops.forEach(o => L.push({ id: o.id, kind: '교사 의견', text: o.label + ': ' + o.text, on: true, w: 3 }));
+  E.obs.forEach(o => L.push({ id: o.id, kind: o.group ? '관찰(모둠)' : '관찰일지', date: o.date, text: o.text, on: true, w: 2 }));
+  if (E.p) {
+    E.p.angel.forEach(a => L.push({ id: a.id, kind: '칭찬', date: a.date, text: a.text, on: true, w: 1 }));
+    E.p.roles.forEach(r => L.push({ id: r.id, kind: '1인1역', text: r.text, on: true, w: 1 }));
+    E.p.missions.forEach(x => L.push({ id: x.id, kind: '미션', text: x.text, on: true, w: 1 }));
+    const st = [];
+    if (E.p.speech) st.push('발표 ' + E.p.speech + '회');
+    if (E.p.morning.t) st.push('아침 미션 ' + E.p.morning.n + '/' + E.p.morning.t + '일');
+    if (E.p.roleCheck.t) st.push('역할 수행 확인 ' + E.p.roleCheck.n + '/' + E.p.roleCheck.t + '일');
+    if (E.p.homework.t) st.push('과제 확인 ' + E.p.homework.n + '/' + E.p.homework.t + '건');
+    if (E.p.zero.t) st.push('제로웨이스트 ' + E.p.zero.n + '/' + E.p.zero.t + '일');
+    if (st.length) L.push({ id: 'stat', kind: '누적 기록', text: st.join(', '), on: true, w: 1 });
+    E.p.red.forEach(a => L.push({ id: a.id, kind: '지도 기록', date: a.date, text: a.text, on: false, w: 1, sensitive: true }));
+  }
+  E.uni.forEach(u => L.push({ id: u.id, kind: '체크리스트', date: u.date, text: u.text, on: true, w: 1 }));
+  E.works.forEach(w => {
+    const c = w.compliments.length ? ' / 친구 칭찬 ' + w.compliments.length + '개' : '';
+    L.push({ id: 'w:' + w.id, kind: '작품', date: w.date, text: '[' + (w.subject || '수업') + '] ' + w.title + (w.comment ? ' — 소감: ' + w.comment.slice(0, 120) : '') + (w.eval ? ' — 교사 평: ' + w.eval.slice(0, 150) : '') + c, on: !!(w.eval || w.comment), w: 1 });
+  });
+  const abs = E.att.filter(a => /결석/.test(a.status)).reduce((n, a) => n + a.days, 0);
+  const late = E.att.filter(a => /지각|조퇴|결과/.test(a.status)).length;
+  L.push({ id: 'att', kind: '출결', text: abs || late ? '결석 ' + abs + '일, 지각·조퇴·결과 ' + late + '회 (사유는 AI에 보내지 않음)' : '결석·지각 없이 성실하게 출석함', on: !abs && !late, w: 1, sensitive: !!(abs || late) });
+  return L;
+}
+
+/* ---------------- 체험 모드 예시 자료 (가상의 학생) ---------------- */
+export function demoData() {
+  const names = ['김하람', '이도윤', '박서연', '최지호', '정다온', '강민준', '윤채아', '한겨레'];
+  const y = M.year, d = (m, dd) => (m < 3 ? y + 1 : y) + '-' + String(m).padStart(2, '0') + '-' + String(dd).padStart(2, '0');
+  const events = [[3, 4, '입학식 및 시업식', '학교'], [3, 20, '학급 임원 선거', '자치'], [4, 16, '과학의 날 행사', '학교'], [4, 21, '장애이해교육', '학교'],
+    [5, 8, '어버이날 감사 편지 쓰기', '학급'], [5, 27, '현장체험학습(생태공원)', '학교'], [6, 5, '환경의 날 캠페인', '학교'], [7, 10, '진로 탐색: 직업 체험의 날', '진로'],
+    [9, 12, '화재 대피 훈련', '안전'], [10, 9, '한글날 우리말 사랑 행사', '학교'], [10, 24, '동아리 발표회', '동아리'], [11, 14, '진로 꿈 발표회', '진로'], [12, 3, '독서 골든벨', '학교']];
+  const obsT = ['모둠 활동에서 친구들의 의견을 끝까지 듣고 정리하여 발표함', '쉬는 시간에 혼자 있는 친구에게 먼저 다가가 함께 놀이를 제안함',
+    '수학 문제를 끝까지 포기하지 않고 여러 방법으로 풀어 봄', '교실 바닥의 쓰레기를 스스로 주워 정리함', '토의 시간에 근거를 들어 자신의 생각을 말함',
+    '친구와 다툰 뒤 먼저 사과하고 화해함', '맡은 역할(우유 당번)을 한 번도 빠짐없이 수행함', '발표할 때 목소리가 작아 자신감을 북돋아 줌'];
+  const sheets = {
+    '학생명부': [['학년', '반', '번호', '이름', '성별']].concat(names.map((n, i) => [3, 1, i + 1, n, i % 2 ? '남' : '여'])),
+    '관찰일지_DB': [['날짜', '학생명', '관찰내용', 'ID']],
+    '출결_DB': [['시작일', '학생명', '상태', '사유', '증빙서류', 'ID', '종료일', '결석일수'], [d(5, 27), names[3], '질병결석', '감기', 'O', 'a1', d(5, 27), 1], [d(10, 24), names[6], '질병결석', '장염', 'O', 'a2', d(10, 25), 2]],
+    '학교행사': events.map((e, i) => [d(e[0], e[1]), e[2], '', '', e[3], '웹앱등록', 'ev' + i, 'O']),
+    'AI평가_DB': [['학생명', '의견1', '의견2', '의견3', '의견4', '의견5', '의견6', '의견7', '의견8', '의견9', '의견10', '평어', '수정일']],
+    '주간/일일기록_DB': [['날짜', '교시', '과목', '내용', 'ID']],
+    '설정_DB': [['키', '값', '수정일'], ['hk_ai_headers', JSON.stringify(['학습 태도', '교우 관계', '성장한 점']), '']],
+    '범용기록_DB': [['날짜', '구분', '체크리스트', '', '학생명', '체크']]
+  };
+  let oid = 0;
+  names.forEach((n, i) => {
+    for (let k = 0; k < 4; k++) sheets['관찰일지_DB'].push([d(3 + ((i + k * 2) % 9), 5 + k * 5), n, obsT[(i + k) % obsT.length], 'ob' + (oid++)]);
+    if (i < 6) sheets['AI평가_DB'].push([n, ['수업 시간에 집중하며 질문이 많음', '차분하게 과제를 끝까지 해냄', '호기심이 많고 실험을 좋아함'][i % 3], ['친구를 잘 돕고 배려함', '여러 친구와 두루 어울림', '처음에는 수줍었으나 점차 친해짐'][i % 3], ['발표 자신감이 크게 늘어남', '정리정돈 습관이 생김', '감정 표현이 부드러워짐'][i % 3]]);
+    sheets['범용기록_DB'].push([d(6, 10), '독서', '독서록', '', n, i % 3 ? 'O' : '', '읽은 책 ' + (3 + i) + '권', '감상: 성실']);
+  });
+  sheets['관찰일지_DB'].push([d(6, 20), names[0] + ', ' + names[1], '두 학생이 협력하여 모둠 신문을 완성함', 'ob' + (oid++)]);
+  [['국어', '이야기를 읽고 인물의 마음 짐작하기'], ['국어', '중심 생각 찾으며 글 읽기'], ['수학', '분수와 소수의 크기 비교'], ['수학', '들이와 무게 어림하기'],
+    ['과학', '물체의 무게 재기'], ['사회', '우리 고장의 옛이야기'], ['도덕', '나와 너, 우리 함께'], ['체육', '줄넘기 기록 도전'], ['음악', '리코더 합주'], ['미술', '생태 세밀화 그리기']]
+    .forEach((l, i) => sheets['주간/일일기록_DB'].push([d(4 + (i % 8), 10 + i), (i % 5) + 1, l[0], l[1], 'l' + i]));
+  M.diary = { sheets, settings: { hk_ai_headers: JSON.stringify(['학습 태도', '교우 관계', '성장한 점']) }, demo: true };
+  M.praise = {
+    config: { homeworkList: ['h1', 'h2', 'h3', 'h4', 'h5'] }, students: names.map((n, i) => ({
+      id: 'p' + i, name: n, num: i + 1, speechCount: 5 + i * 3, angelCount: 3 + (i % 4),
+      angelReasons: [{ id: 1 + i, date: d(4, 3 + i), reason: '친구 도와주기', note: '' }, { id: 20 + i, date: d(9, 5 + i), reason: '정리정돈 솔선수범', note: '' }, { id: 40 + i, date: d(11, 2 + i), reason: '친구 추천 칭찬', note: '모둠 친구가 추천' }].slice(0, 1 + (i % 3)),
+      redCardReasons: i === 2 ? [{ id: 9, date: d(5, 13), reason: '수업 중 장난', note: '' }] : [],
+      missionHistory: [{ date: d(4, 2), category: '자율 미션', title: '독서 20분' }, { date: d(5, 2), category: '자율 미션', title: '줄넘기 100개' }, { date: d(6, 2), category: '아침 미션', title: '시 한 편 필사' }].slice(0, 1 + (i % 3)),
+      roleLog: [{ role: ['우유 당번', '칠판 정리', '식물 돌보기', '도서 도우미'][i % 4], from: d(3, 4), to: d(7, 20) }],
+      assignedRole1: ['배식 도우미', '전등 끄기', '분리수거', '알림장 확인'][i % 4],
+      homeworkCheck: { 0: true, 1: true, 2: i % 2 === 0, 3: true },
+      morningDailyCheck: { [d(4, 1)]: true, [d(4, 2)]: true, [d(4, 3)]: i % 2 === 0 }
+    }))
+  };
+  const svg = (t, c) => 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="300" height="300" fill="' + c + '"/><text x="150" y="160" font-size="26" text-anchor="middle" fill="#fff" font-family="sans-serif">' + t + '</text></svg>');
+  const cls = [['c1', d(4, 18), '봄 꽃 관찰 기록', '과학'], ['c2', d(5, 30), '생태 세밀화', '미술'], ['c3', d(9, 20), '우리 고장 소개 책', '사회'], ['c4', d(11, 7), '긴긴밤 독서 감상문', '국어']];
+  const works = [];
+  names.forEach((n, i) => cls.forEach((c, j) => {
+    if ((i + j) % 4 === 3) return;
+    works.push({ id: 'w' + i + j, cid: c[0], name: n, comment: ['열심히 관찰했는데 꽃잎 수가 달라서 신기했다.', '나뭇잎 무늬를 자세히 그렸다.', '우리 동네 시장을 소개했다.', '노든이 펭귄을 지켜 주는 장면이 감동적이었다.'][j],
+      photos: [svg(c[2].slice(0, 6), ['#6a9f8e', '#b7892d', '#2f5677', '#8a5a7a'][j])], createdAt: 0, ts: '', compliments: (i + j) % 2 ? [{ writer: '친구', text: '멋져요', date: '', at: 0 }] : [],
+      eval: j === 3 && i < 4 ? '작품 속 인물의 마음을 자신의 경험과 연결하여 깊이 있게 표현함.' : '', date: c[1], title: c[2], subject: c[3], category: '' });
+  }));
+  M.pf = { classes: cls.map(c => ({ id: c[0], date: c[1], title: c[2], subject: c[3] })), works, categories: [], geminiKey: '' };
+}

@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>교사 마스터 · 통합앱</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<meta name="theme-color" content="#2f5d50">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<style>
+:root{
+  --bg:#f4f2ec; --panel:#fffdf8; --ink:#1f2a27; --sub:#5d6964; --line:#e2ddd1;
+  --brand:#2f5d50; --brand2:#3f7a68; --soft:#e7efe9; --warn:#b5462f; --warnbg:#fbe9e4;
+  --gold:#b7892d; --goldbg:#f8f0dc; --blue:#2f5677; --bluebg:#e5edf4;
+  --r:12px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font-family:Pretendard,-apple-system,"Malgun Gothic",sans-serif;background:var(--bg);color:var(--ink);font-size:15px;line-height:1.55}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--brand)}
+.hidden{display:none!important}
+
+/* ---------- 레이아웃 ---------- */
+#app{display:grid;grid-template-columns:250px 1fr;min-height:100vh}
+#side{background:#21332e;color:#e8efe9;padding:18px 12px;position:sticky;top:0;height:100vh;overflow:auto}
+#side h1{font-size:17px;margin:4px 8px 2px;letter-spacing:-.3px}
+#side .yr{font-size:12px;color:#a9bcb3;margin:0 8px 16px}
+.tree{list-style:none;margin:0;padding:0}
+.tree li{margin:1px 0}
+.tree a{display:flex;gap:8px;align-items:center;padding:8px 10px;border-radius:9px;color:#dbe6df;text-decoration:none;font-size:14.5px}
+.tree a:hover{background:#2d443d}
+.tree a.on{background:#3f7a68;color:#fff;font-weight:600}
+.tree .num{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:6px;background:#355047;font-size:11.5px;font-weight:700}
+.tree a.on .num{background:#2f5d50}
+.tree ul{list-style:none;margin:2px 0 6px 18px;padding:0 0 0 10px;border-left:1px dashed #4b665d}
+.tree ul a{font-size:13.5px;padding:6px 10px}
+#side .foot{margin-top:18px;padding:10px;font-size:12px;color:#9fb2a9;border-top:1px solid #334b44}
+#side .foot button{background:none;border:1px solid #4b665d;color:#cfdcd5;border-radius:7px;padding:3px 8px;cursor:pointer;font-size:12px}
+#main{padding:26px 30px 80px;max-width:1240px;width:100%}
+.mtop{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.mtop h2{margin:0;font-size:23px;letter-spacing:-.5px}
+.mtop p{margin:3px 0 0;color:var(--sub);font-size:14px}
+#menuBtn{display:none}
+
+/* ---------- 공통 부품 ---------- */
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:18px;margin-bottom:14px}
+.card h3{margin:0 0 10px;font-size:16.5px}
+.card h4{margin:14px 0 6px;font-size:14.5px;color:var(--brand)}
+.grid{display:grid;gap:12px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px}
+.stat b{display:block;font-size:24px;letter-spacing:-.5px}
+.stat span{color:var(--sub);font-size:13px}
+.btn{border:1px solid var(--line);background:#fff;border-radius:9px;padding:7px 13px;cursor:pointer;font-weight:600;font-size:14px;white-space:nowrap}
+.btn:hover{border-color:var(--brand2)}
+.btn.pri{background:var(--brand);color:#fff;border-color:var(--brand)}
+.btn.pri:hover{background:var(--brand2)}
+.btn.warn{color:var(--warn);border-color:#e7b9ad}
+.btn.sm{padding:4px 9px;font-size:13px;border-radius:7px}
+.btn:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sp{flex:1}
+.muted{color:var(--sub)}
+.small{font-size:13px}
+.tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;font-weight:600;background:var(--soft);color:var(--brand)}
+.tag.gold{background:var(--goldbg);color:var(--gold)}
+.tag.blue{background:var(--bluebg);color:var(--blue)}
+.tag.warn{background:var(--warnbg);color:var(--warn)}
+.tag.gray{background:#eceae4;color:#6a6f6c}
+input[type=text],input[type=password],input[type=date],input[type=number],select,textarea{border:1px solid var(--line);border-radius:8px;padding:7px 10px;background:#fff;width:100%}
+textarea{resize:vertical;min-height:90px;line-height:1.6}
+label.f{display:block;font-size:13px;color:var(--sub);margin:8px 0 3px;font-weight:600}
+table.t{width:100%;border-collapse:collapse;font-size:14px}
+table.t th,table.t td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top}
+table.t th{background:#f3f0e7;font-size:13px;color:var(--sub);position:sticky;top:0}
+table.t tr:hover td{background:#faf8f2}
+.note{background:var(--goldbg);border:1px solid #ecdcb4;border-radius:10px;padding:10px 14px;font-size:13.5px;color:#6b5320}
+.note.green{background:var(--soft);border-color:#cfe0d6;color:#2b4e43}
+.note.red{background:var(--warnbg);border-color:#efc7bc;color:#8a3323}
+.empty{padding:26px;text-align:center;color:var(--sub)}
+
+/* ---------- 연말 종합 ---------- */
+.tabs{display:flex;gap:4px;border-bottom:2px solid var(--line);margin-bottom:14px;flex-wrap:wrap}
+.tabs a{padding:9px 14px;text-decoration:none;color:var(--sub);font-weight:600;border-bottom:3px solid transparent;margin-bottom:-2px}
+.tabs a.on{color:var(--brand);border-color:var(--brand)}
+.split{display:grid;grid-template-columns:200px 1fr;gap:14px;align-items:start}
+.slist{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:6px;max-height:calc(100vh - 210px);overflow:auto;position:sticky;top:14px}
+.slist button{display:flex;width:100%;justify-content:space-between;align-items:center;border:0;background:none;padding:7px 9px;border-radius:7px;cursor:pointer;text-align:left;font-size:14px}
+.slist button:hover{background:#f1eee6}
+.slist button.on{background:var(--soft);font-weight:700;color:var(--brand)}
+.dot{width:8px;height:8px;border-radius:50%;background:#d8d3c6;flex:none}
+.dot.d1{background:#e0b44c}.dot.d2{background:#3f7a68}
+.ev{border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin:6px 0;background:#fff;font-size:13.5px;display:flex;gap:8px;align-items:flex-start}
+.ev input{margin-top:4px}
+.ev .d{color:var(--sub);font-size:12px;white-space:nowrap;min-width:78px}
+.ev.off{opacity:.45}
+.ev.off .tx{text-decoration:line-through}
+.counter{font-size:12.5px;color:var(--sub)}
+.counter.over{color:var(--warn);font-weight:700}
+.issues{margin-top:6px;font-size:13px}
+.issues .tag{margin:2px 3px 0 0}
+.tl{border-left:3px solid var(--line);margin-left:8px;padding-left:14px}
+.tl .m{font-weight:800;color:var(--brand);margin:14px 0 4px -6px}
+.tl .it{margin:4px 0;font-size:14px}
+.photos{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.photos img{width:92px;height:92px;object-fit:cover;border-radius:8px;border:1px solid var(--line);background:#eee}
+.bar{height:8px;background:#ece8de;border-radius:9px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--brand2)}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#21332e;color:#fff;padding:10px 18px;border-radius:12px;font-weight:600;z-index:99;box-shadow:0 6px 24px #0003;max-width:90vw}
+#busy{position:fixed;inset:0;background:#f4f2ecd9;display:grid;place-items:center;z-index:90}
+#busy .box{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px 28px;min-width:300px;text-align:center;box-shadow:0 10px 40px #0001}
+#gate{min-height:100vh;display:grid;place-items:center;padding:20px}
+#gate .box{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:34px;max-width:480px;width:100%;text-align:center}
+#gate h1{margin:0 0 6px;font-size:24px}
+.conn{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;margin:6px 0}
+.conn .s{margin-left:auto}
+
+/* ---------- 학부모용 앨범 (인쇄) ---------- */
+#printArea{display:none}
+.album{background:#fff;max-width:800px;margin:0 auto 30px;padding:34px 38px;border:1px solid var(--line);border-radius:6px}
+.album .cover{border-bottom:3px double var(--brand);padding-bottom:12px;margin-bottom:16px}
+.album .cover h1{margin:0;font-size:26px;color:var(--brand)}
+.album h2{font-size:17px;color:var(--brand);border-left:5px solid var(--brand2);padding-left:9px;margin:22px 0 8px}
+.album .work{break-inside:avoid;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:8px 0}
+.album .work img{width:150px;height:150px;object-fit:cover;border-radius:6px;margin:4px 4px 0 0}
+.album .chips span{display:inline-block;background:var(--soft);border-radius:99px;padding:2px 10px;margin:3px 4px 0 0;font-size:13px}
+.album .letter{background:#faf7ef;border-radius:10px;padding:14px 16px;white-space:pre-wrap}
+@media print{
+  body{background:#fff}
+  #app,#toast,#busy,#gate{display:none!important}
+  #printArea{display:block!important}
+  .album{border:0;padding:0;margin:0;max-width:none;page-break-after:always}
+  .album:last-child{page-break-after:auto}
+}
+@media (max-width:900px){
+  #app{grid-template-columns:1fr}
+  #side{position:fixed;z-index:50;width:260px;left:-270px;transition:left .2s}
+  #side.open{left:0}
+  #menuBtn{display:inline-block}
+  .g3,.g4{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .split{grid-template-columns:1fr}
+  .slist{position:static;max-height:200px}
+  #main{padding:16px}
+}
+</style>
+</head>
+<body>
+<div id="gate"><div class="box"><h1>🌳 교사 마스터</h1><p class="muted">불러오는 중...</p></div></div>
+<div id="app" class="hidden">
+  <nav id="side"></nav>
+  <main id="main"></main>
+</div>
+<div id="printArea"></div>
+<div id="busy" class="hidden"><div class="box"><b id="busyMsg">작업 중...</b><div class="bar" style="margin-top:12px"><i id="busyBar" style="width:0"></i></div><div class="small muted" id="busySub" style="margin-top:8px"></div><button class="btn sm" id="busyStop" style="margin-top:12px">멈추기</button></div></div>
+<div id="toast" class="hidden"></div>
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

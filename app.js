@@ -1,0 +1,696 @@
+/* =====================================================================
+ * app.js : 화면 (트리 메뉴 · 기초데이터 · 앱별 방 · 연말 종합)
+ * ===================================================================== */
+import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store } from './data.js';
+import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData } from './model.js';
+import * as AI from './ai.js';
+
+const CFG = window.TM_CONFIG;
+const $ = id => document.getElementById(id);
+const esc = s => String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const today = () => new Date().toISOString().slice(0, 10);
+let route = { a: 'home', b: '', c: '' };
+let user = null;
+
+/* ---------------- 알림 · 진행 표시 ---------------- */
+let toastT = null;
+function toast(msg, ms) { const t = $('toast'); t.textContent = msg; t.classList.remove('hidden'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add('hidden'), ms || 2600); }
+let stopFlag = false;
+function busy(msg, pct, sub, canStop) {
+  if (msg === null) { $('busy').classList.add('hidden'); return; }
+  $('busy').classList.remove('hidden'); $('busyMsg').textContent = msg; $('busyBar').style.width = (pct || 0) + '%'; $('busySub').textContent = sub || '';
+  $('busyStop').classList.toggle('hidden', !canStop);
+}
+$('busyStop').onclick = () => { stopFlag = true; $('busySub').textContent = '지금 작업이 끝나면 멈춥니다...'; };
+function gate(html) { $('gate').innerHTML = '<div class="box">' + html + '</div>'; $('gate').classList.remove('hidden'); $('app').classList.add('hidden'); }
+function showApp() { $('gate').classList.add('hidden'); $('app').classList.remove('hidden'); }
+
+/* ---------------- 시작 ---------------- */
+initFirebase();
+const params = new URLSearchParams(location.search);
+if (params.has('demo')) startDemo(); else boot();
+
+async function boot() {
+  user = await hubUser();
+  if (!user) {
+    gate('<h1>🌳 교사 마스터</h1><p class="muted">원다이어리 · 칭찬밭 · 포트폴리오의 1년 기록을 모아<br>교과·창체·행동발달 평어와 학부모용 성장 기록을 만듭니다.</p>' +
+      '<button class="btn pri" id="loginBtn" style="margin-top:14px;padding:10px 22px">구글 계정으로 로그인</button>' +
+      '<p class="small muted" style="margin-top:18px">선생님 계정만 쓸 수 있습니다. <a href="?demo=1">가상의 학생으로 체험해 보기</a></p>');
+    $('loginBtn').onclick = async () => { try { user = await loginHub(); start(); } catch (e) { toast('로그인 실패: ' + (e.code || e.message), 5000); } };
+    return;
+  }
+  start();
+}
+
+async function start() {
+  gate('<h1>🌳 교사 마스터</h1><p class="muted">자료를 불러오는 중입니다...</p>');
+  try {
+    M.settings = (await store.get('tm/settings')) || {};
+  } catch (e) {
+    const denied = /permission|insufficient/i.test((e.code || '') + e.message);
+    gate('<h1>🌳 교사 마스터</h1><p>' + (denied ? '저장 공간 접근이 거부되었습니다.<br><span class="small muted">포트폴리오 Firestore 보안 규칙에 통합앱(tm) 규칙이 들어갔는지 확인해 주세요.<br>계정: ' + esc(user.email) + '</span>' : '불러오지 못했습니다: ' + esc(e.message)) + '</p><button class="btn" onclick="location.reload()">다시 시도</button> <button class="btn" id="lo">로그아웃</button>');
+    $('lo').onclick = () => logoutAll().then(() => location.reload());
+    return;
+  }
+  M.year = Number(M.settings.year) || defaultYear();
+  await loadSources(false);
+  await loadYear();
+  showApp(); window.onhashchange = onRoute; onRoute();
+}
+
+async function startDemo() {
+  store.demo = true; M.demoMode = true;
+  M.settings = (await store.get('tm/settings')) || {};
+  M.year = Number(M.settings.year) || defaultYear();
+  demoData();
+  await loadYear();
+  if (!M.roster.length) { M.roster = autoRoster(); await saveRoster(true); }
+  showApp(); window.onhashchange = onRoute; onRoute();
+  toast('체험 모드: 가상의 학생 자료입니다. 이 브라우저에만 저장됩니다.', 4000);
+}
+
+function defaultYear() { const d = new Date(); return d.getMonth() < 2 ? d.getFullYear() - 1 : d.getFullYear(); }
+
+async function loadSources(popup) {
+  M.errors = {};
+  const tasks = [
+    ['pf', async () => { M.pf = await loadPortfolio(); }],
+    ['diary', async () => { if (await connectSource('diary', popup)) M.diary = await loadDiary(); else M.errors.diary = '연결 필요'; }],
+    ['praise', async () => { if (await connectSource('praise', popup)) M.praise = await loadPraise(); else M.errors.praise = '연결 필요'; }]
+  ];
+  await Promise.all(tasks.map(async ([k, fn]) => { try { await fn(); } catch (e) { console.error(k, e); M.errors[k] = (/permission|insufficient/i.test((e.code || '') + e.message) ? '접근 거부(계정 확인)' : (e.code === 'auth/popup-blocked' ? '팝업 차단됨' : e.message)); } }));
+  M.loadedAt = new Date();
+}
+async function connectOne(k) {
+  if (M.demoMode) return toast('체험 모드에서는 실제 앱에 연결하지 않습니다.');
+  try { busy(k === 'diary' ? '원다이어리 연결 중...' : '칭찬밭 연결 중...', 50); await connectSource(k, true); M[k] = k === 'diary' ? await loadDiary() : await loadPraise(); delete M.errors[k]; toast('연결했습니다.'); }
+  catch (e) { M.errors[k] = e.code === 'auth/popup-blocked' ? '팝업 차단됨' : (e.code || e.message); toast('연결 실패: ' + M.errors[k], 5000); }
+  busy(null); render();
+}
+
+async function loadYear() {
+  const y = await store.get('tm/y' + M.year);
+  M.roster = (y && y.roster) || [];
+  M.chang = (y && y.chang) || { events: {}, extra: [] };
+  M.album = (y && y.album) || { opts: { works: true, praise: true, roles: true, letter: true, haeng: false, subj: false, chang: false } };
+  M.drafts = await store.list('tm/y' + M.year + '/drafts');
+  M.banks = await store.list('tm/banks/items');
+  if (!M.roster.length && (M.diary || M.praise || M.pf)) { M.roster = autoRoster(); if (M.roster.length) await saveRoster(true); }
+}
+async function saveYear(fields) {
+  const cur = (await store.get('tm/y' + M.year)) || {};
+  await store.set('tm/y' + M.year, Object.assign(cur, fields, { updatedAt: Date.now() }));
+}
+async function saveRoster(quiet) { await saveYear({ roster: M.roster }); if (!quiet) toast('명부를 저장했습니다.'); }
+async function saveSettings() { await store.set('tm/settings', M.settings); toast('설정을 저장했습니다.'); }
+
+/* ---------------- 평어 초안 저장 (학생별 문서) ---------------- */
+const saveTimers = {};
+function D(sid) { return M.drafts[sid] = M.drafts[sid] || { haeng: {}, subj: {}, chang: {}, album: {} }; }
+function saveDraft(sid, now) {
+  clearTimeout(saveTimers[sid]);
+  const go = () => store.set('tm/y' + M.year + '/drafts/' + sid, Object.assign(D(sid), { updatedAt: Date.now() })).catch(e => toast('저장 실패: ' + e.message, 5000));
+  if (now) return go();
+  saveTimers[sid] = setTimeout(go, 700);
+}
+function pushHist(obj, text) {
+  if (!text) return;
+  obj.hist = (obj.hist || []).filter(h => h.text !== text);
+  obj.hist.unshift({ text, at: Date.now() }); obj.hist = obj.hist.slice(0, 6);
+}
+
+/* ---------------- 라우팅 ---------------- */
+function onRoute() {
+  const p = (location.hash.slice(1) || 'home').split('/');
+  route = { a: p[0] || 'home', b: p[1] || '', c: decodeURIComponent(p[2] || '') };
+  $('side').classList.remove('open');
+  render();
+}
+function go(h) { if (location.hash === '#' + h) onRoute(); else location.hash = h; }
+window.go = go;
+
+function render() {
+  renderSide();
+  const v = { home: vHome, base: vBase, diary: vDiary, praise: vPraise, portfolio: vPortfolio, year: vYear }[route.a] || vHome;
+  $('main').innerHTML = '';
+  v($('main'));
+  window.scrollTo(0, 0);
+}
+
+function renderSide() {
+  const on = (a, b) => route.a === a && (b === undefined || route.b === b) ? ' class="on"' : '';
+  const st = k => M.errors[k] ? ' <span class="tag warn" style="margin-left:auto">!</span>' : '';
+  $('side').innerHTML = `<h1>🌳 교사 마스터</h1><div class="yr">${M.year}학년도 ${M.demoMode ? '· 체험 모드' : ''}</div>
+  <ul class="tree">
+    <li><a href="#home"${on('home')}>🏠 한눈에 보기</a></li>
+    <li><a href="#base/roster"${on('base')}><span class="num">1</span>기초데이터</a>
+      <ul><li><a href="#base/roster"${on('base', 'roster')}>학생 명부</a></li><li><a href="#base/settings"${on('base', 'settings')}>연결 · 설정</a></li><li><a href="#base/bank"${on('base', 'bank')}>문장 은행</a></li></ul></li>
+    <li><a href="#diary"${on('diary')}><span class="num">2</span>원다이어리${st('diary')}</a></li>
+    <li><a href="#praise"${on('praise')}><span class="num">3</span>칭찬밭${st('praise')}</a></li>
+    <li><a href="#portfolio"${on('portfolio')}><span class="num">4</span>포트폴리오${st('pf')}</a></li>
+    <li><a href="#year/record"${on('year')}><span class="num">5</span>연말 종합</a>
+      <ul>
+        <li><a href="#year/record"${on('year', 'record')}>학생별 1년 기록</a></li>
+        <li><a href="#year/subj"${on('year', 'subj')}>교과 평어</a></li>
+        <li><a href="#year/chang"${on('year', 'chang')}>창체 평어</a></li>
+        <li><a href="#year/haeng"${on('year', 'haeng')}>행동발달 평어</a></li>
+        <li><a href="#year/album"${on('year', 'album')}>학부모용 PDF</a></li>
+        <li><a href="#year/close"${on('year', 'close')}>마감 · 백업</a></li>
+      </ul></li>
+  </ul>
+  <div class="foot">${esc(M.demoMode ? '체험 모드 (가상 자료)' : (user && user.email) || '')}<br>
+    <button id="reloadBtn" style="margin-top:6px">자료 새로 읽기</button> ${M.demoMode ? '<button onclick="location.href=location.pathname">체험 끝내기</button>' : '<button id="logoutBtn">로그아웃</button>'}</div>`;
+  $('reloadBtn').onclick = async () => { if (M.demoMode) { demoData(); render(); return; } busy('세 앱의 자료를 다시 읽는 중...', 40); await loadSources(false); busy(null); render(); toast('새로 읽었습니다.'); };
+  if ($('logoutBtn')) $('logoutBtn').onclick = () => logoutAll().then(() => location.reload());
+}
+
+function head(el, title, sub, right) {
+  el.insertAdjacentHTML('beforeend', `<div class="mtop"><div><button class="btn sm" id="menuBtn" onclick="document.getElementById('side').classList.toggle('open')">☰ 메뉴</button><h2>${title}</h2>${sub ? '<p>' + sub + '</p>' : ''}</div><div class="row">${right || ''}</div></div>`);
+}
+const hasText = (sid, k) => { const d = M.drafts[sid]; if (!d) return 0; const o = d[k] || {}; return o.locked ? 2 : (o.text || o.jayul) ? 1 : 0; };
+
+/* ================= 🏠 한눈에 보기 ================= */
+function vHome(el) {
+  head(el, '한눈에 보기', M.year + '학년도 (' + yearRange().start + ' ~ ' + yearRange().end + ')');
+  const n = M.roster.length;
+  const cnt = k => M.roster.filter(s => hasText(s.id, k)).length;
+  const lock = k => M.roster.filter(s => hasText(s.id, k) === 2).length;
+  const subjDone = M.roster.reduce((a, s) => a + Object.values((M.drafts[s.id] || {}).subj || {}).filter(x => x && x.text).length, 0);
+  const src = (k, label, info) => `<div class="conn"><b>${label}</b><span class="small muted">${info}</span><span class="s">${M.errors[k] ? '<span class="tag warn">' + esc(M.errors[k]) + '</span>' + (k !== 'pf' ? ' <button class="btn sm pri" data-conn="' + k + '">연결</button>' : '') : '<span class="tag">연결됨</span>'}</span></div>`;
+  const ev = M.diary ? schoolEvents().length : 0;
+  el.insertAdjacentHTML('beforeend', `
+  <div class="grid g4">
+    <div class="stat"><b>${n}명</b><span>학생 명부</span></div>
+    <div class="stat"><b>${cnt('haeng')}/${n}</b><span>행동발달 초안 (확정 ${lock('haeng')})</span></div>
+    <div class="stat"><b>${cnt('chang')}/${n}</b><span>창체 초안 (확정 ${lock('chang')})</span></div>
+    <div class="stat"><b>${subjDone}</b><span>교과 평어 작성 칸</span></div>
+  </div>
+  <div class="card" style="margin-top:14px"><h3>세 앱 연결 상태</h3>
+    ${src('diary', '📔 원다이어리', M.diary ? '관찰일지 ' + Math.max(0, (M.diary.sheets['관찰일지_DB'] || []).length - 1) + '건 · 올해 학교행사 ' + ev + '건' : '')}
+    ${src('praise', '🌱 칭찬밭', M.praise ? '학생 ' + M.praise.students.length + '명' : '')}
+    ${src('pf', '📁 포트폴리오', M.pf ? '수업 ' + M.pf.classes.length + '개 · 작품 ' + M.pf.works.length + '개' : '')}
+    <p class="small muted" style="margin:8px 0 0">통합앱은 세 앱의 자료를 <b>읽기만</b> 합니다. 원래 앱의 자료는 바뀌지 않습니다. 통합앱에서 만든 평어는 따로 저장됩니다.</p>
+  </div>
+  <div class="card"><h3>연말 종합 순서 안내</h3>
+    <ol style="margin:0;padding-left:20px;line-height:1.9">
+      <li><a href="#base/roster">학생 명부</a>에서 세 앱의 이름이 잘 이어졌는지 확인합니다.</li>
+      <li><a href="#base/bank">문장 은행</a>에 참고 평어(가명 처리본)를 넣어 두면 AI가 선생님 문체를 따라 씁니다.</li>
+      <li><a href="#year/record">학생별 1년 기록</a>으로 한 학생의 한 해를 훑어봅니다.</li>
+      <li><a href="#year/subj">교과</a> → <a href="#year/chang">창체</a> → <a href="#year/haeng">행동발달</a> 순서로 초안을 만들고 다듬어 확정합니다.</li>
+      <li><a href="#year/album">학부모용 PDF</a>를 만들어 보내고, <a href="#year/close">마감·백업</a>으로 한 해를 정리합니다.</li>
+    </ol></div>`);
+  el.querySelectorAll('[data-conn]').forEach(b => b.onclick = () => connectOne(b.dataset.conn));
+}
+
+/* ================= 1. 기초데이터 ================= */
+function vBase(el) {
+  if (route.b === 'settings') return vSettings(el);
+  if (route.b === 'bank') return vBank(el);
+  head(el, '학생 명부', '세 앱의 자료를 이어 주는 기준입니다. 이름이 다르게 적힌 경우 "다른 이름"에 넣어 주세요.',
+    `<button class="btn" id="rebuild">원다이어리 명부로 다시 만들기</button><button class="btn" id="addSt">학생 추가</button><button class="btn pri" id="saveR">저장</button>`);
+  const rows = M.roster.map((s, i) => `<tr><td style="width:70px"><input type="number" value="${s.no}" data-i="${i}" data-f="no"></td>
+    <td><input type="text" value="${esc(s.name)}" data-i="${i}" data-f="name"></td>
+    <td style="width:80px"><input type="text" value="${esc(s.gender || '')}" data-i="${i}" data-f="gender"></td>
+    <td><input type="text" value="${esc((s.aliases || []).join(', '))}" data-i="${i}" data-f="aliases" placeholder="예: 길동, 홍길동(3)"></td>
+    <td class="small muted">${linkInfo(s)}</td>
+    <td><button class="btn sm warn" data-del="${i}">빼기</button></td></tr>`).join('');
+  const un = unmatchedNames();
+  el.insertAdjacentHTML('beforeend', `<div class="card"><table class="t"><thead><tr><th>번호</th><th>이름</th><th>성별</th><th>다른 이름(쉼표로 구분)</th><th>연결된 자료</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="empty">명부가 비어 있습니다. [원다이어리 명부로 다시 만들기]를 눌러 주세요.</td></tr>'}</tbody></table></div>
+  <div class="card"><h3>명부와 이어지지 않은 이름 <span class="tag ${un.length ? 'gold' : ''}">${un.length}</span></h3>
+  ${un.length ? '<p class="small muted">오타, 별명, 전학생일 수 있습니다. 학생을 고르면 그 학생의 "다른 이름"으로 붙습니다.</p>' + un.map((u, i) => `<div class="row" style="margin:5px 0"><span class="tag gray">${esc(u.src)}</span><b>${esc(u.name)}</b><span class="sp"></span><select data-un="${i}" style="width:180px"><option value="">학생 선택...</option>${M.roster.map(s => '<option value="' + s.id + '">' + s.no + '. ' + esc(s.name) + '</option>').join('')}</select></div>`).join('') : '<p class="muted small">모든 이름이 명부와 이어져 있습니다. 👍</p>'}</div>`);
+  el.querySelectorAll('input[data-f]').forEach(inp => inp.onchange = () => {
+    const s = M.roster[inp.dataset.i], f = inp.dataset.f;
+    s[f] = f === 'no' ? Number(inp.value) || 0 : f === 'aliases' ? inp.value.split(',').map(x => x.trim()).filter(Boolean) : inp.value.trim();
+  });
+  el.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { if (confirm(M.roster[b.dataset.del].name + ' 학생을 명부에서 뺄까요? (만든 평어 초안은 남아 있습니다)')) { M.roster.splice(b.dataset.del, 1); saveRoster(); render(); } });
+  el.querySelectorAll('[data-un]').forEach(sel => sel.onchange = () => {
+    const s = M.roster.find(x => x.id === sel.value); if (!s) return;
+    s.aliases = (s.aliases || []).concat(un[sel.dataset.un].name); saveRoster(); render();
+  });
+  $('saveR').onclick = () => { M.roster.sort((a, b) => a.no - b.no); saveRoster(); render(); };
+  $('addSt').onclick = () => { M.roster.push({ id: 's' + Date.now().toString(36), no: M.roster.length + 1, name: '', gender: '', aliases: [] }); render(); };
+  $('rebuild').onclick = () => {
+    if (M.roster.length && !confirm('지금 명부를 원다이어리(또는 칭찬밭) 명부로 다시 만듭니다. 이름이 같은 학생은 기존 연결과 초안이 그대로 이어집니다. 진행할까요?')) return;
+    const old = M.roster, fresh = autoRoster();
+    fresh.forEach(f => { const o = old.find(x => nameKey(x.name) === nameKey(f.name)); if (o) { f.id = o.id; f.aliases = o.aliases || []; } });
+    M.roster = fresh; saveRoster(); render();
+  };
+}
+function linkInfo(s) {
+  const out = [];
+  const E = collect(s);
+  if (M.diary) out.push('관찰 ' + E.obs.length);
+  if (M.praise) out.push(praiseOf(s) ? '칭찬밭 ✓' : '<span style="color:var(--warn)">칭찬밭 ✗</span>');
+  if (M.pf) out.push('작품 ' + E.works.length);
+  return out.join(' · ');
+}
+
+function vSettings(el) {
+  const S = M.settings, L = Object.assign({}, AI.DEFAULT_LIMITS, S.limits || {});
+  head(el, '연결 · 설정', '학년도, AI 키, 글자 수, 기재 금지어를 정합니다.', '<button class="btn pri" id="saveS">설정 저장</button>');
+  const ks = AI.keySource();
+  el.insertAdjacentHTML('beforeend', `
+  <div class="card"><h3>앱 연결</h3>
+    ${['diary', 'praise'].map(k => `<div class="conn"><b>${k === 'diary' ? '📔 원다이어리' : '🌱 칭찬밭'}</b><span class="small muted">${k === 'diary' ? 'one-diary' : 'praise-class2'}</span><span class="s">${M[k] && !M.errors[k] ? '<span class="tag">연결됨</span>' : '<span class="tag warn">' + esc(M.errors[k] || '미연결') + '</span>'} <button class="btn sm" data-conn="${k}">${M[k] ? '다시 연결' : '연결'}</button></span></div>`).join('')}
+    <div class="conn"><b>📁 포트폴리오</b><span class="small muted">smart-portfolio-2026 (통합앱 저장소)</span><span class="s">${M.errors.pf ? '<span class="tag warn">' + esc(M.errors.pf) + '</span>' : '<span class="tag">연결됨</span>'}</span></div>
+    <p class="small muted">같은 구글 계정으로 각 앱에 한 번씩 로그인합니다. 팝업이 막히면 주소창 오른쪽의 팝업 허용을 눌러 주세요.</p></div>
+  <div class="card"><h3>학년도</h3><div class="grid g3">
+    <div><label class="f">학년도</label><input type="number" id="sYear" value="${M.year}"></div>
+    <div><label class="f">시작일</label><input type="date" id="sStart" value="${S.start || yearRange().start}"></div>
+    <div><label class="f">종료일</label><input type="date" id="sEnd" value="${S.end || yearRange().end}"></div></div>
+    <p class="small muted">이 기간의 자료만 모아 평어를 만듭니다. 학년도를 바꾸면 명부와 초안도 그 학년도 것으로 바뀝니다.</p></div>
+  <div class="card"><h3>AI 키</h3>
+    <label class="f">Gemini API 키 ${ks ? '<span class="tag">' + ks + '</span>' : '<span class="tag warn">없음</span>'}</label>
+    <input type="password" id="sKey" value="${esc(S.apiKey || '')}" placeholder="비워 두면 포트폴리오·원다이어리에 저장된 키를 씁니다">
+    <label class="f">모델 이름 (선택, 쉼표로 여러 개)</label><input type="text" id="sModels" value="${esc(S.models || '')}" placeholder="비워 두면 gemini-3.8-flash → gemini-3.5-flash-lite 순서">
+    <p class="small muted">🔒 AI에는 학생 이름을 보내지 않습니다. 대상 학생은 "학생", 다른 학생은 "친구"로 바꿔 보냅니다.</p></div>
+  <div class="card"><h3>글자 수 제한 (학교 기재요령에 맞게 고쳐 주세요)</h3><div class="grid g4">
+    ${Object.keys(AI.DEFAULT_LIMITS).map(k => `<div><label class="f">${AI.LIMIT_LABEL[k]}</label><input type="number" data-lim="${k}" value="${L[k]}"></div>`).join('')}</div></div>
+  <div class="card"><h3>기재 금지어 점검 목록</h3><p class="small muted">한 줄에 하나씩. 평어에 들어 있으면 빨간 표시가 뜹니다. (정규식 사용 가능)</p>
+    <textarea id="sForbid" style="min-height:160px">${esc(S.forbidden || AI.DEFAULT_FORBIDDEN)}</textarea></div>
+  <div class="card"><h3>나만의 작성 지침 (AI에게 매번 함께 전달)</h3><div class="grid g3">
+    <div><label class="f">행동발달</label><textarea id="tHaeng" placeholder="예: 첫 문장은 학생의 대표 강점으로 시작">${esc(S.tone_haeng || '')}</textarea></div>
+    <div><label class="f">창체</label><textarea id="tChang" placeholder="예: 활동마다 느낀 점을 한 구절 넣기">${esc(S.tone_chang || '')}</textarea></div>
+    <div><label class="f">교과 (모든 교과 공통)</label><textarea id="tSubj">${esc(S.tone_subj || '')}</textarea></div></div></div>`);
+  el.querySelectorAll('[data-conn]').forEach(b => b.onclick = () => connectOne(b.dataset.conn));
+  $('saveS').onclick = async () => {
+    const newYear = Number($('sYear').value) || M.year;
+    Object.assign(S, { year: newYear, start: $('sStart').value, end: $('sEnd').value, apiKey: $('sKey').value.trim(), models: $('sModels').value.trim(), forbidden: $('sForbid').value, tone_haeng: $('tHaeng').value, tone_chang: $('tChang').value, tone_subj: $('tSubj').value, limits: {} });
+    if (newYear !== M.year) { S.start = ''; S.end = ''; }
+    el.querySelectorAll('[data-lim]').forEach(i => { S.limits[i.dataset.lim] = Number(i.value) || AI.DEFAULT_LIMITS[i.dataset.lim]; });
+    await saveSettings();
+    if (newYear !== M.year) { M.year = newYear; await loadYear(); }
+    render();
+  };
+}
+
+const BANK_KINDS = () => [['haeng', '행동발달'], ['chang', '창체']].concat(SUBJECTS.map(s => ['subj_' + s, '교과 · ' + s]));
+function vBank(el) {
+  const kind = route.c || 'haeng';
+  const b = M.banks[kind] || {};
+  const lines = String(b.text || '').split('\n').filter(s => s.trim()).length;
+  head(el, '문장 은행', 'AI가 문체를 참고할 예시 문장 모음입니다. 학생 이름은 지우거나 가명으로 바꾼 자료만 넣어 주세요.');
+  el.insertAdjacentHTML('beforeend', `<div class="tabs">${BANK_KINDS().map(k => `<a href="#base/bank/${k[0]}" class="${k[0] === kind ? 'on' : ''}">${k[1]} ${(M.banks[k[0]] || {}).text ? '✓' : ''}</a>`).join('')}</div>
+  <div class="card"><div class="row"><h3 style="margin:0">${esc(BANK_KINDS().find(k => k[0] === kind)[1])} 예시 문장 <span class="tag">${lines}줄</span></h3><span class="sp"></span>
+    <label class="btn sm">파일에서 불러오기 (txt·csv·xlsx)<input type="file" id="bFile" accept=".txt,.csv,.tsv,.xlsx" class="hidden" multiple></label>
+    <button class="btn sm pri" id="bSave">저장</button></div>
+    <p class="small muted">한 줄에 한 문장. "분류[탭]문장" 형태도 됩니다. 기초자료/가명 폴더의 txt 파일을 그대로 불러와도 됩니다. 불러온 뒤 이름이 남아 있지 않은지 훑어봐 주세요.</p>
+    <textarea id="bText" style="min-height:420px;font-size:13.5px">${esc(b.text || '')}</textarea></div>`);
+  $('bSave').onclick = async () => {
+    const t = $('bText').value;
+    if (new Blob([t]).size > 900000) return toast('너무 깁니다. 900KB 이하로 줄여 주세요.', 4000);
+    const leak = AI.check(t, 0).filter(x => /이름/.test(x.msg));
+    if (leak.length && !confirm('명부에 있는 학생 이름이 들어 있습니다: ' + leak.map(x => x.msg.split(': ')[1]).join(', ') + '\n그래도 저장할까요?')) return;
+    M.banks[kind] = { text: t, updatedAt: Date.now() }; await store.set('tm/banks/items/' + kind, M.banks[kind]); toast('저장했습니다.'); render();
+  };
+  $('bFile').onchange = async e => {
+    const add = [];
+    for (const f of e.target.files) add.push(await fileToLines(f));
+    $('bText').value = ($('bText').value.trim() ? $('bText').value.trim() + '\n' : '') + add.join('\n');
+    toast('불러왔습니다. 확인 후 [저장]을 눌러 주세요.');
+  };
+}
+async function fileToLines(f) {
+  if (/\.xlsx$/i.test(f.name)) {
+    const X = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+    const wb = X.read(await f.arrayBuffer());
+    const out = [];
+    wb.SheetNames.forEach(n => X.utils.sheet_to_json(wb.Sheets[n], { header: 1 }).forEach(r => { const long = r.map(String).filter(c => c.length > 15); if (long.length) out.push(long.join('\n')); }));
+    return out.join('\n');
+  }
+  const t = await f.text();
+  return t.split(/\r?\n/).map(l => l.split('\t').filter(c => c.trim().length > 15).join('\n')).filter(Boolean).join('\n');
+}
+
+/* ================= 2~4. 앱별 방 ================= */
+function roomHead(el, k, title, desc, url) {
+  head(el, title, desc, `<a class="btn pri" href="${url}" target="_blank" rel="noopener">${title.split(' ')[1] || title} 열기 ↗</a>`);
+  if (M.errors[k]) el.insertAdjacentHTML('beforeend', `<div class="note red" style="margin-bottom:14px">연결되지 않았습니다 (${esc(M.errors[k])}). ${k !== 'pf' ? '<button class="btn sm" id="cn">연결하기</button>' : ''}</div>`);
+  if ($('cn')) $('cn').onclick = () => connectOne(k);
+}
+function vDiary(el) {
+  roomHead(el, 'diary', '📔 원다이어리', '학급경영 기록 → 행동발달(관찰일지·교사 의견), 창체(학교행사), 교과(수업 기록)에 쓰입니다.', CFG.apps.diary);
+  if (!M.diary) return;
+  const sh = M.diary.sheets, c = n => Math.max(0, (sh[n] || []).length - 1);
+  const obs = (sh['관찰일지_DB'] || []).slice(1).filter(r => inYear(r[0])).sort((a, b) => String(ymd(b[0])).localeCompare(ymd(a[0]))).slice(0, 15);
+  el.insertAdjacentHTML('beforeend', `<div class="grid g4">
+    <div class="stat"><b>${c('관찰일지_DB')}</b><span>관찰일지 → 행동발달</span></div>
+    <div class="stat"><b>${schoolEvents().length}</b><span>올해 학교행사 → 창체</span></div>
+    <div class="stat"><b>${c('AI평가_DB')}</b><span>AI평어 교사 의견 → 행동발달</span></div>
+    <div class="stat"><b>${c('주간/일일기록_DB')}</b><span>수업 기록 → 교과</span></div></div>
+  <div class="card" style="margin-top:14px"><h3>최근 관찰일지</h3><table class="t"><thead><tr><th style="width:100px">날짜</th><th style="width:140px">학생</th><th>내용</th></tr></thead><tbody>
+  ${obs.map(r => `<tr><td>${esc(ymd(r[0]))}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('') || '<tr><td colspan="3" class="empty">올해 관찰일지가 없습니다.</td></tr>'}</tbody></table></div>`);
+}
+function vPraise(el) {
+  roomHead(el, 'praise', '🌱 칭찬밭', '칭찬·역할·미션 누적 기록 → 행동발달 평어의 객관적 근거가 됩니다.', CFG.apps.praise);
+  if (!M.praise) return;
+  const rows = M.roster.map(s => { const E = collect(s); return { s, p: E.p }; });
+  el.insertAdjacentHTML('beforeend', `<div class="card"><table class="t"><thead><tr><th>번호</th><th>이름</th><th>칭찬</th><th>발표</th><th>역할</th><th>미션</th><th>지도 기록</th></tr></thead><tbody>
+  ${rows.map(({ s, p }) => p ? `<tr><td>${s.no}</td><td>${esc(s.name)}</td><td>${p.angel.length}</td><td>${p.speech}</td><td class="small">${esc(p.roles.map(r => r.text.split(' (')[0]).join(', '))}</td><td class="small">${esc(p.missions.map(m => m.text.split(' (')[0]).join(', '))}</td><td>${p.red.length || ''}</td></tr>` : `<tr><td>${s.no}</td><td>${esc(s.name)}</td><td colspan="5" class="muted small">칭찬밭에서 찾지 못함 (명부의 다른 이름 확인)</td></tr>`).join('')}</tbody></table></div>`);
+}
+function vPortfolio(el) {
+  roomHead(el, 'pf', '📁 포트폴리오', '수업 결과물·교사 평가 → 교과 평어, 학생별 1년 기록, 학부모용 PDF에 쓰입니다.', CFG.apps.portfolio);
+  if (!M.pf) return;
+  const ws = M.pf.works.filter(w => inYear(w.date)), bySub = {};
+  ws.forEach(w => { const k = w.subject || '기타'; bySub[k] = bySub[k] || { n: 0, e: 0 }; bySub[k].n++; if (w.eval) bySub[k].e++; });
+  el.insertAdjacentHTML('beforeend', `<div class="grid g3"><div class="stat"><b>${M.pf.classes.filter(c => inYear(c.date)).length}</b><span>올해 수업</span></div><div class="stat"><b>${ws.length}</b><span>올해 작품</span></div><div class="stat"><b>${ws.filter(w => w.eval).length}</b><span>교사 평가 작성</span></div></div>
+  <div class="card" style="margin-top:14px"><h3>교과별 작품</h3><table class="t"><thead><tr><th>교과</th><th>작품 수</th><th>교사 평가</th></tr></thead><tbody>${Object.keys(bySub).map(k => `<tr><td>${esc(k)}</td><td>${bySub[k].n}</td><td>${bySub[k].e}</td></tr>`).join('') || '<tr><td colspan="3" class="empty">올해 작품이 없습니다.</td></tr>'}</tbody></table></div>`);
+}
+
+/* ================= 5. 연말 종합 ================= */
+function vYear(el) {
+  const tabs = [['record', '학생별 1년 기록'], ['subj', '교과 평어'], ['chang', '창체 평어'], ['haeng', '행동발달 평어'], ['album', '학부모용 PDF'], ['close', '마감 · 백업']];
+  const b = route.b || 'record';
+  head(el, '연말 종합', '세 앱의 1년 기록을 학생별로 모아 평어와 성장 기록을 만듭니다.');
+  el.insertAdjacentHTML('beforeend', `<div class="tabs">${tabs.map(t => `<a href="#year/${t[0]}" class="${t[0] === b ? 'on' : ''}">${t[1]}</a>`).join('')}</div><div id="yv"></div>`);
+  if (!M.roster.length) { $('yv').innerHTML = '<div class="card empty">학생 명부가 비어 있습니다. <a href="#base/roster">기초데이터 → 학생 명부</a>를 먼저 만들어 주세요.</div>'; return; }
+  ({ record: yRecord, subj: ySubj, chang: yChang, haeng: yHaeng, album: yAlbum, close: yClose }[b] || yRecord)($('yv'));
+}
+function studentSplit(el, kind, body) {
+  const sel = M.roster.find(s => s.id === route.c) || M.roster[0];
+  el.innerHTML = `<div class="split"><div class="slist">${M.roster.map(s => `<button class="${s === sel ? 'on' : ''}" data-s="${s.id}"><span>${s.no}. ${esc(s.name)}</span>${kind ? '<i class="dot d' + hasText(s.id, kind) + '"></i>' : ''}</button>`).join('')}</div><div id="sv"></div></div>`;
+  el.querySelectorAll('[data-s]').forEach(b => b.onclick = () => go('year/' + route.b + '/' + b.dataset.s));
+  body($('sv'), sel);
+}
+function counterHtml(text, limit) {
+  const m = AI.measure(text);
+  return `<span class="counter ${limit && m.chars > limit ? 'over' : ''}">${m.chars}${limit ? '/' + limit : ''}자 · ${m.bytes}byte</span>`;
+}
+function issuesHtml(text, limit) {
+  if (!String(text || '').trim()) return '';
+  const is = AI.check(text, limit);
+  return '<div class="issues">' + (is.length ? is.map(i => `<span class="tag ${i.lv === 'red' ? 'warn' : 'gold'}">${esc(i.msg)}</span>`).join('') : '<span class="tag">점검 통과</span>') + '</div>';
+}
+function bindEditor(ta, limit, onChange) {
+  const box = ta.parentElement;
+  const upd = () => { box.querySelector('.cwrap').innerHTML = counterHtml(ta.value, limit); box.querySelector('.iwrap').innerHTML = issuesHtml(ta.value, limit); };
+  ta.addEventListener('input', () => { upd(); onChange(ta.value); });
+}
+function editorHtml(id, text, limit, locked, rows) {
+  return `<div><textarea id="${id}" style="min-height:${rows || 150}px" ${locked ? 'readonly' : ''}>${esc(text || '')}</textarea>
+    <div class="row" style="margin-top:4px"><span class="cwrap">${counterHtml(text, limit)}</span><span class="sp"></span></div><div class="iwrap">${issuesHtml(text, limit)}</div></div>`;
+}
+function copy(t) { navigator.clipboard.writeText(t || '').then(() => toast('복사했습니다. 나이스에 붙여 넣으세요.')); }
+window.copyText = copy;
+
+/* ---------- 학생별 1년 기록 ---------- */
+function yRecord(el) {
+  studentSplit(el, '', (box, st) => {
+    const E = collect(st), items = [];
+    E.obs.forEach(o => items.push({ d: o.date, k: '관찰', t: o.text, c: '' }));
+    if (E.p) { E.p.angel.forEach(a => items.push({ d: a.date, k: '칭찬', t: a.text, c: 'gold' })); E.p.red.forEach(a => items.push({ d: a.date, k: '지도', t: a.text, c: 'warn' })); }
+    E.works.forEach(w => items.push({ d: w.date, k: '작품', t: '[' + (w.subject || '수업') + '] ' + w.title + (w.comment ? ' — ' + w.comment.slice(0, 80) : ''), c: 'blue', w }));
+    E.att.forEach(a => items.push({ d: a.date, k: '출결', t: a.status + ' ' + a.days + '일', c: 'gray' }));
+    E.uni.forEach(u => items.push({ d: u.date, k: '체크', t: u.text, c: 'gray' }));
+    items.sort((a, b) => String(a.d || '9').localeCompare(String(b.d || '9')));
+    const months = {}; items.forEach(i => { const m = (i.d || '').slice(0, 7) || '날짜 없음'; (months[m] = months[m] || []).push(i); });
+    const p = E.p;
+    box.innerHTML = `<div class="grid g4">
+      <div class="stat"><b>${E.obs.length}</b><span>관찰 기록</span></div><div class="stat"><b>${p ? p.angel.length : '-'}</b><span>칭찬</span></div>
+      <div class="stat"><b>${E.works.length}</b><span>작품</span></div><div class="stat"><b>${E.att.filter(a => /결석/.test(a.status)).reduce((n, a) => n + a.days, 0)}일</b><span>결석</span></div></div>
+      ${p ? `<div class="card" style="margin-top:14px"><h3>칭찬밭 누적</h3><div class="row small">${p.roles.map(r => '<span class="tag">' + esc(r.text) + '</span>').join('')} ${p.missions.map(m => '<span class="tag gold">' + esc(m.text) + '</span>').join('')} <span class="tag gray">발표 ${p.speech}회</span></div></div>` : ''}
+      ${E.aiOld && (E.aiOld.ops.length || E.aiOld.text) ? `<div class="card"><h3>원다이어리 AI평어 메뉴의 교사 의견</h3>${E.aiOld.ops.map(o => '<div class="small"><b>' + esc(o.label) + '</b> ' + esc(o.text) + '</div>').join('')}${E.aiOld.text ? '<div class="note green small" style="margin-top:8px">기존 평어: ' + esc(E.aiOld.text) + '</div>' : ''}</div>` : ''}
+      <div class="card"><h3>1년 타임라인</h3><div class="tl">${Object.keys(months).map(m => `<div class="m">${esc(m)}</div>` + months[m].map(i => `<div class="it"><span class="tag ${i.c}">${i.k}</span> <span class="muted small">${esc((i.d || '').slice(5))}</span> ${esc(i.t)}${i.w && i.w.photos.length ? '<div class="photos">' + i.w.photos.slice(0, 4).map(r => '<img data-ph="' + esc(r) + '" alt="">').join('') + '</div>' : ''}</div>`).join('')).join('') || '<div class="empty">올해 기록이 없습니다.</div>'}</div></div>`;
+    loadPhotos(box);
+  });
+}
+function loadPhotos(box) { box.querySelectorAll('img[data-ph]').forEach(async img => { img.src = await photoSrc(img.dataset.ph); }); }
+
+/* ---------- 행동발달 평어 ---------- */
+function yHaeng(el) {
+  const limit = (M.settings.limits || AI.DEFAULT_LIMITS).haeng;
+  studentSplit(el, 'haeng', (box, st) => {
+    const d = D(st.id), H = d.haeng = d.haeng || {};
+    H.sel = H.sel || {};
+    const ev = evidenceList(collect(st)).map(e => Object.assign(e, { on: H.sel[e.id] === undefined ? e.on : H.sel[e.id] }));
+    const groups = {}; ev.forEach(e => (groups[e.kind] = groups[e.kind] || []).push(e));
+    const basis = new Set(H.basis || []);
+    box.innerHTML = `
+    <div class="card"><div class="row"><h3 style="margin:0">${esc(st.name)} · 근거 자료</h3><span class="tag">${ev.filter(e => e.on).length}/${ev.length} 포함</span><span class="sp"></span>
+      <button class="btn sm" id="allOn">모두 포함</button><button class="btn sm" id="allOff">모두 빼기</button></div>
+      <p class="small muted" style="margin:6px 0">체크한 자료만 AI에 보냅니다(이름은 가림). 회색 표시는 민감할 수 있어 기본으로 빠져 있습니다. ★는 지난 초안에 실제로 쓰인 근거입니다.</p>
+      ${Object.keys(groups).map(k => `<h4>${esc(k)} <span class="muted small">${groups[k].length}</span></h4>` + groups[k].map(e => `<label class="ev ${e.on ? '' : 'off'}"><input type="checkbox" data-ev="${esc(e.id)}" ${e.on ? 'checked' : ''}><span class="d">${esc(e.date || '')}</span><span class="tx">${basis.has(e.id) ? '★ ' : ''}${esc(e.text)}${e.sensitive ? ' <span class="tag gray">민감</span>' : ''}</span></label>`).join('')).join('') || '<div class="empty">모인 자료가 없습니다. 키워드만으로도 초안을 만들 수 있습니다.</div>'}
+    </div>
+    <div class="card"><h3>선생님 입력</h3><div class="grid g2">
+      <div><label class="f">강점 키워드 (가장 크게 반영)</label><input type="text" id="hk" value="${esc(H.keywords || '')}" placeholder="예: 배려심, 책임감, 끈기, 리더십"></div>
+      <div><label class="f">성장이 필요한 점 (순화해서 마지막에)</label><input type="text" id="hg" value="${esc(H.growth || '')}" placeholder="예: 발표 자신감, 정리정돈"></div></div>
+      <label class="f">추가 메모</label><input type="text" id="hm" value="${esc(H.memo || '')}" placeholder="자료에 없지만 꼭 담고 싶은 모습">
+      <div class="row" style="margin-top:10px"><select id="ht" style="width:200px">${['', '따뜻하고 격려하는 분위기', '담백하고 객관적인 분위기', '구체적인 사례 중심'].map(t => `<option ${H.tone === t ? 'selected' : ''} value="${t}">${t || '분위기: 기본'}</option>`).join('')}</select>
+      <span class="sp"></span><button class="btn" id="batch">빈 학생 모두 초안 만들기</button><button class="btn pri" id="gen" ${H.locked ? 'disabled' : ''}>🤖 AI 초안 만들기</button></div></div>
+    <div class="card"><div class="row"><h3 style="margin:0">행동특성 및 종합의견</h3>${H.locked ? '<span class="tag">확정</span>' : ''}<span class="sp"></span>
+      <button class="btn sm" id="cp">복사</button><button class="btn sm ${H.locked ? '' : 'pri'}" id="lk">${H.locked ? '확정 풀기' : '확정'}</button></div>
+      ${editorHtml('ht2', H.text, limit, H.locked, 170)}
+      ${(H.hist || []).length > 1 ? '<details style="margin-top:8px"><summary class="small muted">이전 초안 ' + (H.hist.length - 1) + '개</summary>' + H.hist.slice(1).map((h, i) => `<div class="ev"><span class="d">${new Date(h.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span><span class="tx">${esc(h.text)}</span><button class="btn sm" data-restore="${i + 1}">되돌리기</button></div>`).join('') + '</details>' : ''}
+    </div>`;
+    box.querySelectorAll('[data-ev]').forEach(c => c.onchange = () => { H.sel[c.dataset.ev] = c.checked; c.closest('.ev').classList.toggle('off', !c.checked); saveDraft(st.id); });
+    $('allOn').onclick = () => { ev.forEach(e => H.sel[e.id] = true); saveDraft(st.id); render(); };
+    $('allOff').onclick = () => { ev.forEach(e => H.sel[e.id] = false); saveDraft(st.id); render(); };
+    ['hk', 'hg', 'hm', 'ht'].forEach(id => $(id).onchange = () => { H.keywords = $('hk').value; H.growth = $('hg').value; H.memo = $('hm').value; H.tone = $('ht').value; saveDraft(st.id); });
+    bindEditor($('ht2'), limit, v => { H.text = v; saveDraft(st.id); });
+    $('cp').onclick = () => copy(H.text);
+    $('lk').onclick = () => { H.locked = !H.locked; if (H.locked) pushHist(H, H.text); saveDraft(st.id, true); render(); };
+    box.querySelectorAll('[data-restore]').forEach(b => b.onclick = () => { const t = H.hist[Number(b.dataset.restore)].text; pushHist(H, H.text); H.text = t; pushHist(H, t); saveDraft(st.id); render(); });
+    $('gen').onclick = async () => {
+      busy('AI가 ' + st.name + ' 학생 초안을 쓰는 중...', 50);
+      try { await genHaeng(st); toast('초안을 만들었습니다. 근거와 문장을 확인해 주세요.'); } catch (e) { toast(e.message, 6000); }
+      busy(null); render();
+    };
+    $('batch').onclick = () => batch('haeng', '행동발달', s => genHaeng(s));
+  });
+}
+async function genHaeng(st) {
+  const H = D(st.id).haeng = D(st.id).haeng || {}; H.sel = H.sel || {};
+  const ev = evidenceList(collect(st)).map(e => Object.assign(e, { on: H.sel[e.id] === undefined ? e.on : H.sel[e.id] }));
+  const r = await AI.draftHaeng(st, ev, { keywords: H.keywords, growth: H.growth, memo: H.memo, tone: H.tone });
+  pushHist(H, H.text); H.text = r.text; H.basis = r.basis; pushHist(H, r.text);
+  await saveDraft(st.id, true);
+}
+async function batch(kind, label, fn) {
+  const targets = M.roster.filter(s => !hasText(s.id, kind));
+  if (!targets.length) return toast('초안이 없는 학생이 없습니다.');
+  if (!confirm(label + ' 초안이 없는 ' + targets.length + '명의 초안을 차례로 만듭니다. 학생당 몇 초씩 걸립니다. 진행할까요?')) return;
+  stopFlag = false; let ok = 0, fail = 0;
+  for (let i = 0; i < targets.length && !stopFlag; i++) {
+    busy(label + ' 초안 만드는 중... (' + (i + 1) + '/' + targets.length + ')', Math.round(i / targets.length * 100), targets[i].name, true);
+    try { await fn(targets[i]); ok++; } catch (e) { fail++; console.warn(e); if (/한도|키가 없/.test(e.message)) { toast(e.message, 6000); break; } }
+  }
+  busy(null); toast('완료: ' + ok + '명' + (fail ? ', 실패 ' + fail + '명' : ''), 4000); render();
+}
+
+/* ---------- 교과 평어 ---------- */
+function ySubj(el) {
+  const subj = route.c && SUBJECTS.includes(route.c) ? route.c : (M.lastSubj || '국어'); M.lastSubj = subj;
+  const limit = (M.settings.limits || AI.DEFAULT_LIMITS).subj;
+  const lessons = (lessonsBySubject()[subj] || []);
+  const levels = String(M.settings.levels || '상,중,하').split(',').map(s => s.trim());
+  const rowsInfo = M.roster.map(s => {
+    const d = D(s.id); d.subj = d.subj || {}; const X = d.subj[subj] = d.subj[subj] || {};
+    const works = collect(s).works.filter(w => (w.subject || '').indexOf(subj) >= 0);
+    return { s, X, works };
+  });
+  el.innerHTML = `<div class="row" style="margin-bottom:10px">${SUBJECTS.map(x => `<a class="btn sm ${x === subj ? 'pri' : ''}" href="#year/subj/${encodeURIComponent(x)}">${x}</a>`).join('')}</div>
+  <div class="card"><div class="row"><h3 style="margin:0">${subj} · 세부능력 및 특기사항</h3><span class="sp"></span>
+    <label class="small muted">글 길이</label><select id="slen" style="width:110px">${[150, 200, 250, 300, 400, 500].map(n => `<option ${(Number(M.settings['len_' + subj]) || 250) === n ? 'selected' : ''}>${n}</option>`).join('')}</select>
+    <button class="btn sm" id="paste">성취수준 붙여넣기</button><button class="btn sm" id="csv">CSV 내려받기</button><button class="btn sm pri" id="sb">빈 칸 모두 AI 초안</button></div>
+    <p class="small muted" style="margin:6px 0 0">수업 기록 ${lessons.length}건(원다이어리) · 작품은 포트폴리오에서 교과명이 "${subj}"인 것. ${(M.banks['subj_' + subj] || {}).text ? '문장 은행 ✓' : '<a href="#base/bank/subj_' + encodeURIComponent(subj) + '">문장 은행 비어 있음</a>'}</p>
+    <div id="pasteBox" class="hidden" style="margin-top:10px"><textarea id="pasteTa" placeholder="엑셀에서 [이름 · 성취수준 · 메모] 열을 복사해 붙여 넣으세요 (메모는 없어도 됨)"></textarea><button class="btn sm pri" id="pasteGo" style="margin-top:6px">적용</button></div></div>
+  <div class="card"><table class="t"><thead><tr><th style="width:90px">학생</th><th style="width:80px">수준</th><th style="width:22%">메모·관찰</th><th>평어</th></tr></thead><tbody>
+  ${rowsInfo.map(({ s, X, works }) => `<tr><td><b>${s.no}. ${esc(s.name)}</b><div class="small muted">작품 ${works.length}</div></td>
+    <td><select data-lv="${s.id}"><option value="">-</option>${levels.map(l => `<option ${X.level === l ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></td>
+    <td><textarea data-memo="${s.id}" style="min-height:70px" placeholder="이 교과에서 보인 모습">${esc(X.memo || '')}</textarea></td>
+    <td><div><textarea data-tx="${s.id}" style="min-height:90px" ${X.locked ? 'readonly' : ''}>${esc(X.text || '')}</textarea><div class="row"><span class="cwrap">${counterHtml(X.text, limit)}</span><span class="sp"></span>
+      <button class="btn sm" data-g="${s.id}" ${X.locked ? 'disabled' : ''}>🤖</button><button class="btn sm" data-c="${s.id}">복사</button><button class="btn sm" data-l="${s.id}">${X.locked ? '확정됨' : '확정'}</button></div><div class="iwrap">${issuesHtml(X.text, limit)}</div></div></td></tr>`).join('')}</tbody></table></div>`;
+  const R = id => rowsInfo.find(r => r.s.id === id);
+  $('slen').onchange = () => { M.settings['len_' + subj] = Number($('slen').value); store.set('tm/settings', M.settings); };
+  el.querySelectorAll('[data-lv]').forEach(x => x.onchange = () => { R(x.dataset.lv).X.level = x.value; saveDraft(x.dataset.lv); });
+  el.querySelectorAll('[data-memo]').forEach(x => x.onchange = () => { R(x.dataset.memo).X.memo = x.value; saveDraft(x.dataset.memo); });
+  el.querySelectorAll('[data-tx]').forEach(x => bindEditor(x, limit, v => { R(x.dataset.tx).X.text = v; saveDraft(x.dataset.tx); }));
+  el.querySelectorAll('[data-c]').forEach(b => b.onclick = () => copy(R(b.dataset.c).X.text));
+  el.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { const X = R(b.dataset.l).X; X.locked = !X.locked; saveDraft(b.dataset.l, true); render(); });
+  const gen = async r => { const res = await AI.draftSubject(r.s, subj, { level: r.X.level, memo: r.X.memo, works: r.works, lessons, len: Number(M.settings['len_' + subj]) || 250 }); pushHist(r.X, r.X.text); r.X.text = res.text; await saveDraft(r.s.id, true); };
+  el.querySelectorAll('[data-g]').forEach(b => b.onclick = async () => { busy('AI가 ' + subj + ' 평어를 쓰는 중...', 50); try { await gen(R(b.dataset.g)); } catch (e) { toast(e.message, 6000); } busy(null); render(); });
+  $('sb').onclick = async () => {
+    const t = rowsInfo.filter(r => !r.X.text && !r.X.locked);
+    if (!t.length) return toast('빈 칸이 없습니다.');
+    if (!t.every(r => r.X.level || r.X.memo || r.works.length) && !confirm('수준·메모·작품이 모두 없는 학생은 일반적인 문장이 됩니다. 계속할까요?')) return;
+    stopFlag = false; let ok = 0;
+    for (let i = 0; i < t.length && !stopFlag; i++) { busy(subj + ' 초안 (' + (i + 1) + '/' + t.length + ')', Math.round(i / t.length * 100), t[i].s.name, true); try { await gen(t[i]); ok++; } catch (e) { toast(e.message, 6000); if (/한도|키가 없/.test(e.message)) break; } }
+    busy(null); toast(ok + '명 완료'); render();
+  };
+  $('paste').onclick = () => $('pasteBox').classList.toggle('hidden');
+  $('pasteGo').onclick = () => {
+    let n = 0;
+    $('pasteTa').value.split(/\r?\n/).forEach(line => {
+      const c = line.split('\t'); const st = findStudent(c[0]); if (!st) return;
+      const X = R(st.id).X; if (c[1] !== undefined && c[1].trim()) X.level = c[1].trim(); if (c[2] !== undefined && c[2].trim()) X.memo = c[2].trim(); saveDraft(st.id); n++;
+    });
+    toast(n + '명에게 적용했습니다.'); render();
+  };
+  $('csv').onclick = () => downloadCsv(subj + '_평어.csv', [['번호', '이름', '성취수준', '평어', '글자수']].concat(rowsInfo.map(r => [r.s.no, r.s.name, r.X.level || '', r.X.text || '', AI.measure(r.X.text).chars])));
+}
+
+/* ---------- 창체 평어 ---------- */
+const AREAS = ['자율·자치', '동아리', '진로'];
+function guessArea(e) { const t = e.title + ' ' + e.category; return /진로|직업|꿈/.test(t) ? '진로' : /동아리|클럽/.test(t) ? '동아리' : '자율·자치'; }
+function guessOn(e) {
+  const t = e.title + ' ' + e.category;
+  if (/대회|방학|개학|휴업|재량|공휴|회의|연수|상담|학부모|설명회|납부|평가|시험|졸업식|입학식/.test(t)) return false;
+  return /교육|행사|체험|캠페인|훈련|날|발표|축제|운동회|선거|학습|봉사|활동|탐구|견학|공연|캠프|주간|동아리|진로/.test(t);
+}
+function changEvents() {
+  const conf = M.chang.events || {};
+  return schoolEvents().map(e => Object.assign({}, e, { on: conf[e.id] ? conf[e.id].on : guessOn(e), area: conf[e.id] ? conf[e.id].area : guessArea(e), flag: /대회/.test(e.title) }))
+    .concat((M.chang.extra || []).map(x => Object.assign({ extra: true }, x)));
+}
+function yChang(el) {
+  const sub = route.c === 'events' ? 'events' : 'students';
+  el.innerHTML = `<div class="row" style="margin-bottom:10px"><a class="btn sm ${sub === 'events' ? 'pri' : ''}" href="#year/chang/events">① 활동 고르기</a><a class="btn sm ${sub === 'students' ? 'pri' : ''}" href="#year/chang">② 학생별 평어</a></div><div id="cv"></div>`;
+  if (sub === 'events') return changEventsView($('cv'));
+  const L = Object.assign({}, AI.DEFAULT_LIMITS, M.settings.limits || {});
+  const evs = changEvents().filter(e => e.on);
+  route.b = 'chang';
+  studentSplit($('cv'), 'chang', (box, st) => {
+    const C = D(st.id).chang = D(st.id).chang || {}; C.skip = C.skip || {};
+    const part = evs.map(e => Object.assign({}, e, { absent: absentOn(st, e.date) })).map(e => Object.assign(e, { in: C.skip[e.id] === undefined ? !e.absent : !C.skip[e.id] }));
+    const p = praiseOf(st), E = collect(st);
+    const personal = [p && p.assignedRole1 ? '1인1역: ' + [p.assignedRole1, p.assignedRole2].filter(Boolean).join(', ') : '', E.p && E.p.missions.length ? '미션: ' + E.p.missions.map(m => m.text).join(', ') : '', E.works.filter(w => !w.subject || /창체|자율|동아리|진로/.test(w.subject)).map(w => '작품: ' + w.title).join(', ')].filter(Boolean).join('\n');
+    box.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">${esc(st.name)} · 참여 활동</h3><span class="tag">${part.filter(e => e.in).length}/${part.length}</span><span class="sp"></span><button class="btn" id="cb">빈 학생 모두 초안</button><button class="btn pri" id="cg" ${C.locked ? 'disabled' : ''}>🤖 AI 초안 만들기</button></div>
+      <p class="small muted" style="margin:6px 0">결석한 날의 행사는 원다이어리 출결을 보고 자동으로 뺐습니다. 체크를 바꾸면 이 학생에게만 적용됩니다.</p>
+      ${AREAS.map(a => { const list = part.filter(e => e.area === a); return list.length ? `<h4>${a}</h4>` + list.map(e => `<label class="ev ${e.in ? '' : 'off'}"><input type="checkbox" data-pe="${esc(e.id)}" ${e.in ? 'checked' : ''}><span class="d">${esc(e.date)}</span><span class="tx">${esc(e.title)} ${e.absent ? '<span class="tag warn">결석</span>' : ''}</span></label>`).join('') : ''; }).join('') || '<div class="empty">고른 활동이 없습니다. <a href="#year/chang/events">① 활동 고르기</a>에서 활동을 골라 주세요.</div>'}
+      <label class="f">교사 메모 (선택)</label><input type="text" id="cm" value="${esc(C.memo || '')}" placeholder="예: 동아리에서 소품 제작을 맡아 꼼꼼하게 완성함">
+      ${personal ? '<p class="small muted" style="margin-top:6px">함께 참고할 개인 기록: ' + esc(personal.replace(/\n/g, ' / ')) + '</p>' : ''}</div>
+      <div class="card"><div class="row"><h3 style="margin:0">자율·자치 / 동아리</h3>${C.locked ? '<span class="tag">확정</span>' : ''}<span class="sp"></span><button class="btn sm" id="c1">복사</button><button class="btn sm" id="clk">${C.locked ? '확정 풀기' : '확정'}</button></div>${editorHtml('cj', C.jayul, L.chang, C.locked, 130)}
+      <div class="row" style="margin-top:12px"><h3 style="margin:0">진로</h3><span class="sp"></span><button class="btn sm" id="c2">복사</button></div>${editorHtml('cr', C.jinro, L.jinro, C.locked, 100)}</div>`;
+    box.querySelectorAll('[data-pe]').forEach(c => c.onchange = () => { const e = part.find(x => x.id === c.dataset.pe); C.skip[e.id] = !c.checked; c.closest('.ev').classList.toggle('off', !c.checked); saveDraft(st.id); });
+    $('cm').onchange = () => { C.memo = $('cm').value; saveDraft(st.id); };
+    bindEditor($('cj'), L.chang, v => { C.jayul = v; C.text = v; saveDraft(st.id); });
+    bindEditor($('cr'), L.jinro, v => { C.jinro = v; saveDraft(st.id); });
+    $('c1').onclick = () => copy(C.jayul); $('c2').onclick = () => copy(C.jinro);
+    $('clk').onclick = () => { C.locked = !C.locked; saveDraft(st.id, true); render(); };
+    $('cg').onclick = async () => { busy('AI가 창체 초안을 쓰는 중...', 50); try { await genChang(st, evs); } catch (e) { toast(e.message, 6000); } busy(null); render(); };
+    $('cb').onclick = () => batch('chang', '창체', s => genChang(s, evs));
+  });
+}
+async function genChang(st, evs) {
+  const C = D(st.id).chang = D(st.id).chang || {}; C.skip = C.skip || {};
+  const part = evs.filter(e => C.skip[e.id] === undefined ? !absentOn(st, e.date) : !C.skip[e.id]);
+  const p = praiseOf(st), E = collect(st);
+  const personal = [p && p.assignedRole1 ? '1인1역: ' + [p.assignedRole1, p.assignedRole2].filter(Boolean).join(', ') : '', E.works.filter(w => !w.subject || /창체|자율|동아리|진로/.test(w.subject)).map(w => '작품: ' + w.title + (w.comment ? ' (소감: ' + w.comment.slice(0, 80) + ')' : '')).join('\n')].filter(Boolean).join('\n');
+  const r = await AI.draftChang(st, { jayul: part.filter(e => e.area !== '진로'), jinro: part.filter(e => e.area === '진로'), personal, memo: C.memo });
+  pushHist(C, C.jayul); C.jayul = r.jayul; C.text = r.jayul; C.jinro = r.jinro;
+  await saveDraft(st.id, true);
+}
+function changEventsView(el) {
+  const evs = changEvents();
+  el.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">창체로 기록할 활동 <span class="tag">${evs.filter(e => e.on).length}개 선택</span></h3><span class="sp"></span><button class="btn pri" id="evSave">저장</button></div>
+    <p class="small muted" style="margin:6px 0">원다이어리 학교행사(${yearRange().start}~${yearRange().end})에서 가져왔습니다. 활동성 행사는 자동으로 골라 두었으니 확인해 주세요. <b>대회 참여 사실은 기재 금지</b>라 기본으로 빠져 있습니다.</p>
+    <table class="t"><thead><tr><th style="width:40px"></th><th style="width:100px">날짜</th><th>활동</th><th style="width:130px">영역</th></tr></thead><tbody>
+    ${evs.map((e, i) => `<tr><td><input type="checkbox" data-on="${i}" ${e.on ? 'checked' : ''}></td><td>${esc(e.date)}</td><td>${esc(e.title)} ${e.category ? '<span class="tag gray">' + esc(e.category) + '</span>' : ''} ${e.flag ? '<span class="tag warn">대회</span>' : ''} ${e.extra ? '<span class="tag blue">직접 추가</span> <button class="btn sm warn" data-rm="' + i + '">삭제</button>' : ''}</td>
+      <td><select data-ar="${i}">${AREAS.map(a => `<option ${e.area === a ? 'selected' : ''}>${a}</option>`).join('')}</select></td></tr>`).join('') || '<tr><td colspan="4" class="empty">원다이어리에 올해 학교행사가 없습니다.</td></tr>'}</tbody></table></div>
+    <div class="card"><h3>활동 직접 추가</h3><div class="row"><input type="date" id="nd" style="width:160px"><input type="text" id="nt" placeholder="예: 학급 다모임 - 우리 반 약속 정하기" style="flex:1;width:auto"><select id="na" style="width:120px">${AREAS.map(a => '<option>' + a + '</option>').join('')}</select><button class="btn" id="nadd">추가</button></div></div>`;
+  const collectConf = () => {
+    const conf = {}; const extra = [];
+    evs.forEach((e, i) => { const on = el.querySelector('[data-on="' + i + '"]').checked, area = el.querySelector('[data-ar="' + i + '"]').value; if (e.extra) extra.push({ id: e.id, date: e.date, title: e.title, area, on }); else conf[e.id] = { on, area }; });
+    M.chang = { events: conf, extra };
+  };
+  $('evSave').onclick = async () => { collectConf(); await saveYear({ chang: M.chang }); toast('저장했습니다.'); render(); };
+  $('nadd').onclick = async () => {
+    if (!$('nt').value.trim()) return;
+    collectConf(); M.chang.extra.push({ id: 'x' + Date.now().toString(36), date: $('nd').value || today(), title: $('nt').value.trim(), area: $('na').value, on: true });
+    await saveYear({ chang: M.chang }); render();
+  };
+  el.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => { collectConf(); const e = evs[b.dataset.rm]; M.chang.extra = M.chang.extra.filter(x => x.id !== e.id); await saveYear({ chang: M.chang }); render(); });
+}
+
+/* ---------- 학부모용 PDF ---------- */
+function yAlbum(el) {
+  const O = M.album.opts;
+  const optList = [['works', '작품 사진과 소감'], ['praise', '칭찬 기록 요약'], ['roles', '맡은 역할·미션'], ['letter', '담임 선생님 편지'], ['subj', '교과 평어'], ['chang', '창체 평어'], ['haeng', '행동발달 평어']];
+  studentSplit(el, '', (box, st) => {
+    const A = D(st.id).album = D(st.id).album || {};
+    box.innerHTML = `<div class="card"><h3>PDF에 넣을 내용</h3><div class="row">${optList.map(o => `<label class="row small" style="gap:4px;margin-right:10px"><input type="checkbox" data-op="${o[0]}" ${O[o[0]] ? 'checked' : ''}>${o[1]}</label>`).join('')}</div>
+      <p class="small muted" style="margin:6px 0 0">관찰일지·지도 기록·출결 사유 같은 내부 기록은 넣지 않습니다. 평어는 선생님이 원할 때만 체크하세요.</p></div>
+      ${O.letter ? `<div class="card"><div class="row"><h3 style="margin:0">담임 선생님 편지</h3><span class="sp"></span><button class="btn sm" id="lg">🤖 초안</button><button class="btn sm" id="lb">빈 학생 모두 초안</button></div>${editorHtml('lt', A.letter, 0, false, 120)}</div>` : ''}
+      <div class="card"><div class="row"><h3 style="margin:0">미리 보기</h3><span class="sp"></span><button class="btn" id="p1">이 학생 PDF 저장</button><button class="btn pri" id="pa">전체 학생 PDF 저장</button></div>
+      <p class="small muted">인쇄 창에서 대상을 <b>PDF로 저장</b>으로 고르세요. 전체 저장은 한 파일에 학생별로 쪽이 나뉩니다.</p><div id="pv"></div></div>`;
+    box.querySelectorAll('[data-op]').forEach(c => c.onchange = async () => { O[c.dataset.op] = c.checked; await saveYear({ album: M.album }); render(); });
+    if ($('lt')) {
+      bindEditor($('lt'), 0, v => { A.letter = v; saveDraft(st.id); });
+      $('lg').onclick = async () => { busy('편지 초안을 쓰는 중...', 50); try { A.letter = await AI.draftLetter(st, albumSummary(st)); await saveDraft(st.id, true); } catch (e) { toast(e.message, 6000); } busy(null); render(); };
+      $('lb').onclick = async () => {
+        const t = M.roster.filter(s => !(D(s.id).album || {}).letter); if (!t.length) return toast('모든 학생에게 편지가 있습니다.');
+        if (!confirm(t.length + '명의 편지 초안을 만들까요?')) return;
+        stopFlag = false;
+        for (let i = 0; i < t.length && !stopFlag; i++) { busy('편지 초안 (' + (i + 1) + '/' + t.length + ')', Math.round(i / t.length * 100), t[i].name, true); try { const A2 = D(t[i].id).album = D(t[i].id).album || {}; A2.letter = await AI.draftLetter(t[i], albumSummary(t[i])); await saveDraft(t[i].id, true); } catch (e) { toast(e.message, 6000); break; } }
+        busy(null); render();
+      };
+    }
+    $('pv').innerHTML = albumHtml(st); loadPhotos($('pv'));
+    $('p1').onclick = () => printAlbums([st]);
+    $('pa').onclick = () => printAlbums(M.roster);
+  });
+}
+function albumSummary(st) {
+  const E = collect(st), parts = [];
+  if (E.p) { if (E.p.angel.length) parts.push('칭찬: ' + E.p.angel.map(a => a.text).slice(0, 6).join(', ')); if (E.p.roles.length) parts.push('역할: ' + E.p.roles.map(r => r.text.split(' (')[0]).join(', ')); }
+  if (E.works.length) parts.push('작품: ' + E.works.map(w => w.title).join(', '));
+  E.obs.slice(0, 6).forEach(o => parts.push('관찰: ' + o.text));
+  const h = (D(st.id).haeng || {}).text; if (h) parts.push('담임 종합 의견: ' + h);
+  return parts.join('\n');
+}
+function albumHtml(st) {
+  const O = M.album.opts, E = collect(st), d = D(st.id), out = [];
+  out.push(`<div class="cover"><div class="small muted">${M.year}학년도 한 해 성장 기록</div><h1>${esc(st.name)}의 1년 이야기</h1></div>`);
+  if (O.letter && (d.album || {}).letter) out.push(`<h2>담임 선생님이 전하는 말</h2><div class="letter">${esc(d.album.letter)}</div>`);
+  if (O.works && E.works.length) out.push('<h2>한 해 동안의 작품</h2>' + E.works.map(w => `<div class="work"><b>${esc(w.title)}</b> <span class="muted small">${esc(w.subject || '')} · ${esc(w.date || '')}</span>
+    <div>${w.photos.slice(0, 3).map(r => '<img data-ph="' + esc(r) + '" alt="">').join('')}</div>${w.comment ? '<div class="small" style="margin-top:4px">✏️ ' + esc(w.comment) + '</div>' : ''}${w.compliments.length ? '<div class="small muted">친구들의 칭찬 ' + w.compliments.length + '개</div>' : ''}</div>`).join(''));
+  if (O.praise && E.p && E.p.angel.length) {
+    const cnt = {}; E.p.angel.forEach(a => { const k = a.text.split(' (')[0]; cnt[k] = (cnt[k] || 0) + 1; });
+    out.push(`<h2>받은 칭찬 (${E.p.angel.length}번)</h2><div class="chips">${Object.keys(cnt).map(k => '<span>' + esc(k) + (cnt[k] > 1 ? ' ×' + cnt[k] : '') + '</span>').join('')}</div>`);
+  }
+  if (O.roles && E.p && (E.p.roles.length || E.p.missions.length)) out.push(`<h2>맡은 역할과 도전</h2><div class="chips">${E.p.roles.map(r => '<span>🧹 ' + esc(r.text.split(' (')[0]) + '</span>').join('')}${E.p.missions.map(m => '<span>🎯 ' + esc(m.text.split(' (')[0]) + '</span>').join('')}${E.p.speech ? '<span>🙋 발표 ' + E.p.speech + '회</span>' : ''}</div>`);
+  if (O.subj) { const s = d.subj || {}; const rows = Object.keys(s).filter(k => s[k] && s[k].text); if (rows.length) out.push('<h2>교과 학습</h2>' + rows.map(k => '<p><b>' + esc(k) + '</b> ' + esc(s[k].text) + '</p>').join('')); }
+  if (O.chang && d.chang && (d.chang.jayul || d.chang.jinro)) out.push('<h2>창의적 체험활동</h2><p>' + esc(d.chang.jayul || '') + '</p>' + (d.chang.jinro ? '<p>' + esc(d.chang.jinro) + '</p>' : ''));
+  if (O.haeng && d.haeng && d.haeng.text) out.push('<h2>행동 특성 및 종합 의견</h2><p>' + esc(d.haeng.text) + '</p>');
+  return '<div class="album">' + out.join('') + '</div>';
+}
+async function printAlbums(list) {
+  busy('PDF로 저장할 쪽을 준비하는 중...', 30);
+  const pa = $('printArea'); pa.innerHTML = list.map(albumHtml).join('');
+  const imgs = Array.from(pa.querySelectorAll('img[data-ph]'));
+  for (let i = 0; i < imgs.length; i++) { busy('사진 불러오는 중... (' + (i + 1) + '/' + imgs.length + ')', Math.round(i / Math.max(1, imgs.length) * 100)); imgs[i].src = await photoSrc(imgs[i].dataset.ph); }
+  await Promise.all(imgs.map(im => im.complete ? 0 : new Promise(r => { im.onload = im.onerror = r; })));
+  busy(null);
+  const t = document.title; document.title = list.length === 1 ? list[0].name + '_' + M.year + '_성장기록' : M.year + '_학급_성장기록';
+  setTimeout(() => { window.print(); document.title = t; }, 200);
+}
+
+/* ---------- 마감 · 백업 ---------- */
+function yClose(el) {
+  const n = M.roster.length, c = k => M.roster.filter(s => hasText(s.id, k) === 2).length;
+  el.innerHTML = `<div class="card"><h3>확정 현황</h3><div class="grid g3">
+    <div class="stat"><b>${c('haeng')}/${n}</b><span>행동발달 확정</span></div><div class="stat"><b>${c('chang')}/${n}</b><span>창체 확정</span></div>
+    <div class="stat"><b>${M.roster.reduce((a, s) => a + Object.values((M.drafts[s.id] || {}).subj || {}).filter(x => x && x.locked).length, 0)}</b><span>교과 확정 칸</span></div></div></div>
+  <div class="card"><h3>내려받기</h3><div class="row">
+    <button class="btn pri" id="allCsv">모든 평어 CSV (엑셀용)</button><button class="btn" id="bk">전체 백업 (JSON)</button></div>
+    <p class="small muted">백업 파일에는 학생 기록이 들어 있습니다. 선생님 컴퓨터나 개인 드라이브에만 보관하고 GitHub·공유 폴더에는 올리지 마세요.</p></div>
+  <div class="note">📌 <b>연말 마감 계획</b> — 학부모용 PDF를 보내고 백업을 받은 뒤, 포트폴리오 사진을 비우면 다음 해에도 Firebase 무료 범위 안에서 쓸 수 있습니다. 사진 비우기는 되돌릴 수 없어 선생님 확인을 받은 뒤 따로 만들 예정입니다.</div>`;
+  $('allCsv').onclick = () => {
+    const rows = [['번호', '이름', '행동특성 및 종합의견', '창체(자율·자치/동아리)', '창체(진로)'].concat(SUBJECTS)];
+    M.roster.forEach(s => { const d = M.drafts[s.id] || {}; rows.push([s.no, s.name, (d.haeng || {}).text || '', (d.chang || {}).jayul || '', (d.chang || {}).jinro || ''].concat(SUBJECTS.map(x => ((d.subj || {})[x] || {}).text || ''))); });
+    downloadCsv(M.year + '_평어모음.csv', rows);
+  };
+  $('bk').onclick = () => {
+    const data = { app: 'teacher-master', year: M.year, exportedAt: new Date().toISOString(), settings: Object.assign({}, M.settings, { apiKey: '' }), roster: M.roster, chang: M.chang, album: M.album, drafts: M.drafts, banks: M.banks };
+    download(M.year + '_교사마스터_백업.json', JSON.stringify(data, null, 1), 'application/json');
+  };
+}
+
+/* ---------------- 파일 내려받기 ---------------- */
+function download(name, text, type) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: type || 'text/plain' })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
+function downloadCsv(name, rows) {
+  const q = v => '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"';
+  download(name, '﻿' + rows.map(r => r.map(q).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
+}

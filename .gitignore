@@ -1,0 +1,9 @@
+# 학생 자료·백업은 절대 올리지 않습니다
+*.json
+!manifest.webmanifest
+*.csv
+*.xlsx
+*.hwp
+*.hwpx
+*.pdf
+backups/
