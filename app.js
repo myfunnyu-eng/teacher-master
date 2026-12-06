@@ -4,11 +4,12 @@
 import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store } from './data.js';
 import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate } from './model.js';
 import * as AI from './ai.js';
+import * as DY from './daily.js';
 
 const CFG = window.TM_CONFIG;
 const $ = id => document.getElementById(id);
 const esc = s => String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 let route = { a: 'home', b: '', c: '' };
 let user = null;
 
@@ -102,6 +103,7 @@ async function loadYear() {
   M.drafts = await store.list('tm/y' + M.year + '/drafts');
   M.banks = await store.list('tm/banks/items');
   M.ignoreNames = (y && y.ignoreNames) || [];
+  M.daily = await store.list('tm/y' + M.year + '/daily');
   await syncRoster();
 }
 /** 명부가 비었으면 원다이어리·칭찬밭으로 만들고, 다른 앱의 비슷한 이름(번호 붙은 이름, 오타, 이름만)을 자동으로 잇기 */
@@ -165,7 +167,7 @@ window.go = go;
 
 function render() {
   renderSide();
-  const v = { home: vHome, base: vBase, diary: vDiary, praise: vPraise, portfolio: vPortfolio, year: vYear }[route.a] || vHome;
+  const v = { home: vHome, base: vBase, diary: vDiary, praise: vPraise, portfolio: vPortfolio, daily: vDaily, year: vYear }[route.a] || vHome;
   $('main').innerHTML = '';
   v($('main'));
   window.scrollTo(0, 0);
@@ -182,7 +184,9 @@ function renderSide() {
     <li><a href="#diary"${on('diary')}><span class="num">2</span>원다이어리${st('diary')}</a></li>
     <li><a href="#praise"${on('praise')}><span class="num">3</span>칭찬밭${st('praise')}</a></li>
     <li><a href="#portfolio"${on('portfolio')}><span class="num">4</span>포트폴리오${st('pf')}</a></li>
-    <li><a href="#year/record"${on('year')}><span class="num">5</span>연말 종합</a>
+    <li><a href="#daily/day"${on('daily')}><span class="num">5</span>하루 기록</a>
+      <ul><li><a href="#daily/day"${on('daily', 'day')}>오늘 정리 · 문자</a></li><li><a href="#daily/log"${on('daily', 'log')}>학생별 누가기록</a></li><li><a href="#daily/guide"${on('daily', 'guide')}>녹음 안내</a></li></ul></li>
+    <li><a href="#year/record"${on('year')}><span class="num">6</span>연말 종합</a>
       <ul>
         <li><a href="#year/record"${on('year', 'record')}>학생별 1년 기록</a></li>
         <li><a href="#year/subj"${on('year', 'subj')}>교과 평어</a></li>
@@ -404,7 +408,226 @@ function vPortfolio(el) {
   <div class="card" style="margin-top:14px"><h3>교과별 작품</h3><table class="t"><thead><tr><th>교과</th><th>작품 수</th><th>교사 평가</th></tr></thead><tbody>${Object.keys(bySub).map(k => `<tr><td>${esc(k)}</td><td>${bySub[k].n}</td><td>${bySub[k].e}</td></tr>`).join('') || '<tr><td colspan="3" class="empty">올해 작품이 없습니다.</td></tr>'}</tbody></table></div>`);
 }
 
-/* ================= 5. 연말 종합 ================= */
+/* ================= 5. 하루 기록 (녹음 → Gemini 정리 → 칭찬·지도 · 학부모 문자) ================= */
+const dayTimers = {};
+function dayDoc(date) { const d = M.daily[date] = M.daily[date] || { date, items: [], msgs: {} }; d.items = d.items || []; d.msgs = d.msgs || {}; return d; }
+function saveDay(date, now) {
+  clearTimeout(dayTimers[date]);
+  const run = () => { const d = dayDoc(date); d.updatedAt = Date.now(); return store.set('tm/y' + M.year + '/daily/' + date, d).catch(e => toast('저장 실패: ' + e.message, 5000)); };
+  if (now) return run();
+  dayTimers[date] = setTimeout(run, 700);
+}
+const stById = id => M.roster.find(s => s.id === id);
+const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000);
+function smsInfo(t) { const b = DY.smsBytes(t); return t ? [...String(t)].length + '자 · ' + b + 'byte · ' + (b <= 90 ? '단문' : '장문(LMS)') : ''; }
+
+function vDaily(el) {
+  const b = ['day', 'log', 'guide'].includes(route.b) ? route.b : 'day';
+  head(el, '🎙️ 하루 기록', '하루 녹음을 Gemini로 정리한 글을 넣으면 학생별 칭찬 · 관찰 · 지도로 나누고, 칭찬 문자 초안을 만듭니다.');
+  el.insertAdjacentHTML('beforeend', `<div class="tabs">${[['day', '오늘 정리 · 문자'], ['log', '학생별 누가기록'], ['guide', '녹음 안내']].map(t => `<a href="#daily/${t[0]}" class="${t[0] === b ? 'on' : ''}">${t[1]}</a>`).join('')}</div><div id="dv"></div>`);
+  if (!M.roster.length) { $('dv').innerHTML = '<div class="card empty">학생 명부가 비어 있습니다. <a href="#base/roster">기초데이터 → 학생 명부</a>를 먼저 만들어 주세요.</div>'; return; }
+  ({ day: dDay, log: dLog, guide: dGuide })[b]($('dv'));
+}
+
+/* ---------- 오늘 정리 · 문자 ---------- */
+function dDay(el) {
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(route.c) ? route.c : today();
+  const D0 = dayDoc(date), items = D0.items, S = M.settings;
+  const days = DY.dailyDays().filter(d => d !== date && (M.daily[d].items || []).length).slice(-10).reverse();
+  const cnt = k => items.filter(i => i.kind === k && i.on !== false).length;
+  const unk = items.filter(i => i.kind !== '학급' && !i.sid && i.on !== false).length;
+  const order = { 칭찬: 0, 관찰: 1, 지도: 2, 학급: 3 }, no = id => (stById(id) || { no: 999 }).no;
+  const sorted = items.slice().sort((a, b) => (order[a.kind] - order[b.kind]) || ((a.sid ? 0 : 1) - (b.sid ? 0 : 1)) || (no(a.sid) - no(b.sid)));
+  const row = it => `<tr data-id="${it.id}" class="${it.on === false ? 'off' : ''}" style="${it.on === false ? 'opacity:.45' : ''}">
+    <td><input type="checkbox" data-f="on" ${it.on !== false ? 'checked' : ''} style="width:auto" title="체크를 빼면 기록에 쓰지 않음"></td>
+    <td><select data-f="kind">${DY.KINDS.map(k => `<option ${k === it.kind ? 'selected' : ''}>${k}</option>`).join('')}</select></td>
+    <td>${it.kind === '학급' ? '<span class="muted small">학급 전체</span>' : `<select data-f="sid" style="${it.sid ? '' : 'border-color:var(--warn)'}"><option value="">이름 확인 필요</option>${M.roster.map(s => `<option value="${s.id}" ${s.id === it.sid ? 'selected' : ''}>${s.no}. ${esc(s.name)}</option>`).join('')}</select>${!it.sid && it.who && it.who !== '모름' ? '<div class="small" style="color:var(--warn)">받아 적힌 이름: ' + esc(it.who) + '</div>' : ''}`}</td>
+    <td><input type="text" data-f="sit" value="${esc(it.sit || '')}" placeholder="상황"></td>
+    <td><input type="text" data-f="text" value="${esc(it.text || '')}"></td>
+    <td><button class="btn sm warn" data-del title="지우기">✕</button></td></tr>`;
+  el.innerHTML = `
+  <div class="card"><div class="row"><b>날짜</b><input type="date" id="dDate" value="${date}" style="width:170px">
+    ${days.length ? '<span class="small muted">최근:</span>' + days.map(d => `<a class="tag gray" href="#daily/day/${d}">${d.slice(5)} · ${(M.daily[d].items || []).length}</a>`).join(' ') : ''}</div></div>
+  <div class="grid g2">
+    <div class="card"><h3>① Gemini에서 녹음 정리하기</h3>
+      <ol class="small" style="margin:0 0 8px;padding-left:18px;line-height:1.8">
+        <li>학교 계정 Gemini에 오늘 녹음 파일(또는 받아 적은 글)을 올립니다.</li>
+        <li><b>지시문 복사</b>를 눌러 녹음과 함께 붙여 넣고 보냅니다.</li>
+        <li>Gemini의 답을 통째로 복사해 ②에 붙여 넣습니다. 녹음이 길면 오전 · 오후로 나눠 여러 번 넣어도 됩니다.</li></ol>
+      <label class="row small" style="gap:6px"><input type="checkbox" id="dNames" ${S.dailyNames ? 'checked' : ''} style="width:auto">지시문에 우리 반 이름 목록 넣기 <span class="muted">(이름 받아쓰기가 정확해지지만, 명단이 Gemini로 갑니다)</span></label>
+      <details class="small" style="margin-top:6px"><summary class="muted">지시문에 덧붙일 말</summary><textarea id="dExtra" style="min-height:60px" placeholder="예: 우리 반은 칭찬할 때 '별 하나'라고 말합니다.">${esc(S.dailyExtra || '')}</textarea></details>
+      <div class="row" style="margin-top:8px"><button class="btn pri" id="dCopy">지시문 복사</button><a class="btn" href="https://gemini.google.com/app" target="gemini" rel="noopener">Gemini 열기 ↗</a><a class="small" href="#daily/guide">녹음 요령 보기</a></div></div>
+    <div class="card"><h3>② 정리 결과 넣기</h3>
+      <textarea id="dRaw" style="min-height:128px" placeholder="[칭찬] 김하람 | 2교시 수학 | 친구에게 풀이를 설명해 줌&#10;처럼 생긴 Gemini의 답을 붙여 넣으세요"></textarea>
+      <div class="row" style="margin-top:8px"><label class="btn sm">텍스트 파일에서<input type="file" id="dFile" accept=".txt,.md,.text" class="hidden"></label>${M.demoMode ? '<button class="btn sm" id="dDemo">예시 넣기</button>' : ''}<span class="sp"></span><button class="btn pri" id="dRead">읽어 들이기</button></div>
+      <p class="small muted" style="margin:6px 0 0">읽어 들이면 <b>${date}</b> 기록에 이어서 추가됩니다.</p></div>
+  </div>
+  <div class="card"><div class="row"><h3 style="margin:0">③ 확인 · 고치기</h3><span class="muted small">${date}</span>
+      <span class="tag gold">칭찬 ${cnt('칭찬')}</span><span class="tag blue">관찰 ${cnt('관찰')}</span><span class="tag warn">지도 ${cnt('지도')}</span><span class="tag gray">학급 ${cnt('학급')}</span>${unk ? '<span class="tag warn">이름 확인 필요 ' + unk + '</span>' : ''}
+      <span class="sp"></span><button class="btn sm" id="dAdd">+ 직접 추가</button>${items.length ? '<button class="btn sm warn" id="dClear">이 날 기록 지우기</button>' : ''}</div>
+    <p class="small muted" style="margin:6px 0 10px">고친 내용은 바로 저장됩니다. 체크를 빼면 누가기록 · 평어에 쓰이지 않습니다. <b>지도</b>는 학부모 문자에 쓰이지 않고, 행동발달 평어 근거에서도 기본으로 빠집니다. 이름을 고르면 받아 적힌 이름이 그 학생의 "다른 이름"으로 기억됩니다.</p>
+    ${items.length ? `<div style="overflow:auto"><table class="t"><thead><tr><th style="width:30px"></th><th style="width:84px">구분</th><th style="width:170px">학생</th><th style="width:180px">상황</th><th>행동</th><th style="width:44px"></th></tr></thead><tbody>${sorted.map(row).join('')}</tbody></table></div>` : '<div class="empty">아직 기록이 없습니다. ① · ②를 따라 넣어 주세요.</div>'}
+  </div>
+  <div class="card" id="dMsg"></div>`;
+
+  $('dDate').onchange = () => { if ($('dDate').value) go('daily/day/' + $('dDate').value); };
+  const keepOpt = async () => { S.dailyNames = $('dNames').checked; S.dailyExtra = $('dExtra').value; await store.set('tm/settings', S).catch(() => {}); };
+  $('dNames').onchange = keepOpt; $('dExtra').onchange = keepOpt;
+  $('dCopy').onclick = async () => {
+    await keepOpt();
+    const p = DY.geminiPrompt({ withNames: S.dailyNames, extra: S.dailyExtra });
+    navigator.clipboard.writeText(p).then(() => toast('지시문을 복사했습니다. Gemini에 녹음 파일과 함께 붙여 넣으세요.', 4000), () => { $('dRaw').value = p; toast('자동 복사가 막혔습니다. ② 칸에 넣어 두었으니 직접 복사해 주세요.', 5000); });
+  };
+  if ($('dDemo')) $('dDemo').onclick = () => { $('dRaw').value = DY.demoDailyText(); };
+  $('dFile').onchange = async e => { const f = e.target.files[0]; if (f) $('dRaw').value = await f.text(); };
+  $('dRead').onclick = () => {
+    const raw = $('dRaw').value.trim(); if (!raw) return toast('Gemini의 답을 붙여 넣어 주세요.');
+    const r = DY.parseDaily(raw);
+    if (!r.items.length) return toast('읽을 줄이 없습니다. "[칭찬] 이름 | 상황 | 행동" 형식인지 확인해 주세요.', 6000);
+    D0.items = D0.items.concat(r.items);
+    D0.raw = ((D0.raw ? D0.raw + '\n\n' : '') + raw).slice(-200000);
+    saveDay(date, true);
+    const u = r.items.filter(i => i.kind !== '학급' && !i.sid).length;
+    toast(r.items.length + '줄을 읽었습니다.' + (u ? ' 이름 확인이 필요한 줄 ' + u + '개는 학생을 골라 주세요.' : '') + (r.skipped.length ? ' 형식이 달라 건너뛴 줄 ' + r.skipped.length + '개.' : ''), 6000);
+    render();
+  };
+  $('dAdd').onclick = () => { D0.items.push({ id: 'i' + Date.now().toString(36), kind: '칭찬', sid: '', who: '', sit: '', text: '', on: true, src: 'manual' }); saveDay(date); render(); };
+  if ($('dClear')) $('dClear').onclick = async () => {
+    if (!confirm(date + '의 하루 기록 ' + items.length + '줄과 문자 초안을 모두 지웁니다. 되돌릴 수 없습니다. 진행할까요?')) return;
+    delete M.daily[date]; await store.del('tm/y' + M.year + '/daily/' + date).catch(e => toast('지우기 실패: ' + e.message, 5000)); render();
+  };
+  el.querySelectorAll('tr[data-id]').forEach(tr => {
+    const it = D0.items.find(x => x.id === tr.dataset.id); if (!it) return;
+    tr.querySelectorAll('[data-f]').forEach(inp => inp.onchange = async () => {
+      const f = inp.dataset.f;
+      if (f === 'on') it.on = inp.checked; else it[f] = inp.value.trim();
+      if (f === 'sid' && it.sid && it.who && it.who !== '모름' && !findStudent(it.who)) {
+        const st = stById(it.sid); st.aliases = (st.aliases || []).concat(it.who); await saveRoster(true);
+        D0.items.forEach(x => { if (!x.sid && x.who === it.who) x.sid = st.id; });
+        toast('"' + it.who + '"을(를) ' + st.name + ' 학생의 다른 이름으로 기억합니다.');
+      }
+      saveDay(date);
+      if (f === 'text' || f === 'sit') dMsgs($('dMsg'), date); else render();
+    });
+    tr.querySelector('[data-del]').onclick = () => { D0.items = D0.items.filter(x => x !== it); saveDay(date); render(); };
+  });
+  dMsgs($('dMsg'), date);
+}
+
+/* ---------- 학부모 칭찬 문자 ---------- */
+function dMsgs(box, date) {
+  const D0 = dayDoc(date), S = M.settings, MS = Object.assign({}, DY.DEFAULT_MSG, S.msg || {});
+  const todayPraise = st => D0.items.filter(i => i.sid === st.id && i.kind === '칭찬' && i.on !== false && i.text);
+  const praised = M.roster.filter(s => todayPraise(s).length);
+  const month = date.slice(0, 7);
+  const sentThisMonth = st => DY.dailyDays().filter(d => d.slice(0, 7) === month && ((M.daily[d].msgs || {})[st.id] || {}).sent).length;
+  if (!praised.length) { box.innerHTML = '<h3>④ 학부모 칭찬 문자</h3><div class="empty small">이 날 칭찬 기록이 있는 학생이 없습니다. ③에서 구분을 "칭찬"으로 하고 학생을 고르면 여기에 나타납니다.</div>'; return; }
+  box.innerHTML = `<div class="row"><h3 style="margin:0">④ 학부모 칭찬 문자</h3><span class="tag">${praised.length}명</span><span class="sp"></span><button class="btn pri" id="mAll">🤖 체크한 학생 초안 만들기</button></div>
+    <p class="small muted" style="margin:6px 0">초안을 다듬은 뒤 <b>복사</b>해서 학교 문자 서비스 등으로 선생님이 직접 보냅니다. 보낸 뒤 <b>보냄</b>을 체크하면 누가기록에 남습니다. AI에는 이름 대신 "[이름]"과 "친구"로 바꿔 보냅니다.</p>
+    <details class="small" style="margin-bottom:10px"><summary class="muted">인사말 · 맺음말 · 지침 바꾸기</summary>
+      <div class="grid g2"><div><label class="f">인사말 ({이름} = 김민준, {부르는이름} = 민준이)</label><input type="text" id="mHead" value="${esc(MS.head)}"></div>
+      <div><label class="f">맺음말</label><input type="text" id="mTail" value="${esc(MS.tail)}"></div></div>
+      <label class="f">AI에게 줄 지침 (선택)</label><input type="text" id="mTone" value="${esc(MS.tone || '')}" placeholder="예: 감탄사는 줄이고 담백하게">
+      <div class="row" style="margin-top:6px"><span class="small muted">이미 만든 초안에는 적용되지 않습니다.</span><span class="sp"></span><button class="btn sm pri" id="mSet">저장</button></div></details>
+    ${praised.map(st => { const m = D0.msgs[st.id] || {}, n = sentThisMonth(st); return `<div class="ev" style="display:block;${m.sent ? 'background:#f3f8f5' : ''}" data-m="${st.id}">
+      <div class="row"><input type="checkbox" data-mf="pick" ${m.skip ? '' : 'checked'} style="width:auto" title="초안 만들 학생"><b>${st.no}. ${esc(st.name)}</b><span class="tag ${n ? 'gray' : 'gold'}">이번 달 문자 ${n}회</span>
+        <span class="sp"></span><button class="btn sm" data-mf="gen">초안</button><button class="btn sm" data-mf="copy">복사</button><label class="row small" style="gap:4px"><input type="checkbox" data-mf="sent" ${m.sent ? 'checked' : ''} style="width:auto">보냄</label></div>
+      <div class="small muted" style="margin:4px 0 6px">${todayPraise(st).map(i => '· ' + esc((i.sit ? '[' + i.sit + '] ' : '') + i.text)).join('<br>')}</div>
+      <textarea data-mf="text" style="min-height:96px" placeholder="[초안]을 누르거나 직접 쓰세요">${esc(m.text || '')}</textarea><div class="small muted" data-mf="len">${smsInfo(m.text)}</div></div>`; }).join('')}`;
+
+  $('mSet').onclick = async () => { S.msg = { head: $('mHead').value, tail: $('mTail').value, tone: $('mTone').value }; await saveSettings(); };
+  const gen = async list => {
+    const targets = list.map(st => ({ st, items: todayPraise(st) }));
+    busy('학부모 문자 초안을 쓰는 중... (' + targets.length + '명)', 50);
+    try {
+      let bodies = {};
+      if (M.demoMode && !AI.apiKey() && S.aiMode !== 'manual') targets.forEach(t => { bodies[t.st.id] = DY.demoBody(t.items); });
+      else bodies = await AI.draftParentMsgs(targets, { tone: MS.tone });
+      let n = 0;
+      targets.forEach(t => { const b = bodies[t.st.id]; if (!b) return; const m = D0.msgs[t.st.id] = D0.msgs[t.st.id] || {}; m.text = DY.composeMsg(b, t.st); m.at = Date.now(); n++; });
+      await saveDay(date, true);
+      toast(n + '명의 초안을 만들었습니다. 읽어 보고 다듬어 주세요.' + (n < targets.length ? ' (' + (targets.length - n) + '명은 AI가 빠뜨림 — 다시 눌러 주세요)' : ''), 5000);
+    } catch (e) { toast(e.message, 7000); }
+    busy(null); dMsgs(box, date);
+  };
+  $('mAll').onclick = () => {
+    const picked = praised.filter(st => { const m = D0.msgs[st.id] || {}; return !m.skip && !m.sent; });
+    if (!picked.length) return toast('체크한 학생이 없거나 모두 보냄 처리되었습니다.');
+    const has = picked.filter(st => (D0.msgs[st.id] || {}).text);
+    if (has.length && !confirm('이미 초안이 있는 ' + has.length + '명도 새로 씁니다. 진행할까요?')) return;
+    gen(picked);
+  };
+  box.querySelectorAll('[data-m]').forEach(card => {
+    const st = stById(card.dataset.m), m = () => (D0.msgs[st.id] = D0.msgs[st.id] || {});
+    const ta = card.querySelector('[data-mf="text"]');
+    ta.oninput = () => { m().text = ta.value; card.querySelector('[data-mf="len"]').textContent = smsInfo(ta.value); saveDay(date); };
+    card.querySelector('[data-mf="pick"]').onchange = e => { m().skip = !e.target.checked; saveDay(date); };
+    card.querySelector('[data-mf="sent"]').onchange = e => { m().sent = e.target.checked; m().sentAt = e.target.checked ? Date.now() : 0; saveDay(date); dMsgs(box, date); };
+    card.querySelector('[data-mf="gen"]').onclick = () => { if (m().text && !confirm(st.name + ' 학생 초안을 새로 씁니다. 진행할까요?')) return; gen([st]); };
+    card.querySelector('[data-mf="copy"]').onclick = () => navigator.clipboard.writeText(ta.value || '').then(() => toast('복사했습니다. 문자 앱에 붙여 넣으세요.'));
+  });
+}
+
+/* ---------- 학생별 누가기록 ---------- */
+function dLog(el) {
+  const t0 = today(), days = DY.dailyDays().filter(d => (M.daily[d].items || []).length);
+  const rows = M.roster.map(st => {
+    const its = DY.dailyOf(st), pr = its.filter(i => i.kind === '칭찬'), last = pr.length ? pr[pr.length - 1].date : '';
+    return { st, its, pr: pr.length, ob: its.filter(i => i.kind === '관찰').length, gd: its.filter(i => i.kind === '지도').length, ms: DY.msgsOf(st).length, last, gap: last ? daysBetween(last, t0) : null };
+  });
+  const quiet = days.length ? rows.filter(r => r.gap === null || r.gap > 14) : [];
+  const sel = M.roster.find(s => s.id === route.c);
+  el.innerHTML = `
+  <div class="grid g4"><div class="stat"><b>${days.length}일</b><span>기록한 날</span></div><div class="stat"><b>${rows.reduce((a, r) => a + r.pr, 0)}</b><span>칭찬 기록</span></div>
+    <div class="stat"><b>${rows.reduce((a, r) => a + r.ms, 0)}</b><span>보낸 칭찬 문자</span></div><div class="stat"><b>${quiet.length}명</b><span>2주 넘게 칭찬 기록 없음</span></div></div>
+  ${quiet.length ? `<div class="note" style="margin-top:14px">🌱 <b>요즘 칭찬 기록이 없는 학생</b> — ${quiet.map(r => `<a href="#daily/log/${r.st.id}">${esc(r.st.name)}</a>`).join(', ')}. 내일은 이 학생들의 좋은 모습을 이름과 함께 말로 짚어 주면 기록에 남습니다.</div>` : ''}
+  <div class="card" style="margin-top:14px"><div class="row"><h3 style="margin:0">학생별 현황</h3><span class="sp"></span><button class="btn sm" id="lCsv">누가기록 CSV</button></div>
+    <table class="t" style="margin-top:8px"><thead><tr><th>번호</th><th>이름</th><th>칭찬</th><th>관찰</th><th>지도</th><th>보낸 문자</th><th>마지막 칭찬</th></tr></thead><tbody>
+    ${rows.map(r => `<tr style="cursor:pointer;${sel === r.st ? 'background:var(--soft)' : ''}" data-s="${r.st.id}"><td>${r.st.no}</td><td><b>${esc(r.st.name)}</b></td><td>${r.pr || ''}</td><td>${r.ob || ''}</td><td>${r.gd || ''}</td><td>${r.ms || ''}</td>
+      <td>${r.last ? esc(r.last.slice(5)) + ' <span class="small muted">(' + r.gap + '일 전)</span>' : ''}${days.length && (r.gap === null || r.gap > 14) ? ' <span class="tag gold">챙겨 보기</span>' : ''}</td></tr>`).join('')}</tbody></table></div>
+  <div id="lDet"></div>`;
+  el.querySelectorAll('tr[data-s]').forEach(tr => tr.onclick = () => go('daily/log/' + tr.dataset.s));
+  $('lCsv').onclick = () => {
+    const out = [['날짜', '번호', '이름', '구분', '상황', '행동']];
+    days.forEach(d => (M.daily[d].items || []).filter(i => i.on !== false).forEach(i => { const s = stById(i.sid); out.push([d, s ? s.no : '', s ? s.name : (i.kind === '학급' ? '학급' : i.who || ''), i.kind, i.sit || '', i.text]); }));
+    downloadCsv(M.year + '_하루기록_누가기록.csv', out);
+  };
+  if (!sel) return;
+  const r = rows.find(x => x.st === sel), ms = DY.msgsOf(sel), months = {};
+  r.its.forEach(i => (months[i.date.slice(0, 7)] = months[i.date.slice(0, 7)] || []).push(i));
+  $('lDet').innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">${esc(sel.name)} · 하루 기록</h3><span class="sp"></span><a class="btn sm" href="#year/haeng/${sel.id}">행동발달 평어로 →</a></div>
+    <div class="tl" style="margin-top:8px">${Object.keys(months).map(m => `<div class="m">${esc(m)}</div>` + months[m].map(i => `<div class="it"><span class="tag ${DY.KIND_TAG[i.kind]}">${i.kind}</span> <a class="muted small" href="#daily/day/${i.date}">${esc(i.date.slice(5))}</a> ${i.sit ? '<span class="small muted">[' + esc(i.sit) + ']</span> ' : ''}${esc(i.text)}</div>`).join('')).join('') || '<div class="empty">아직 기록이 없습니다.</div>'}</div>
+    ${ms.length ? '<h4>보낸 칭찬 문자 ' + ms.length + '통</h4>' + ms.map(x => `<div class="ev"><span class="d">${esc(x.date.slice(5))}</span><span class="tx" style="white-space:pre-wrap">${esc(x.text || '')}</span></div>`).join('') : ''}</div>`;
+}
+
+/* ---------- 녹음 안내 ---------- */
+function dGuide(el) {
+  el.innerHTML = `
+  <div class="card"><h3>하루 흐름</h3><ol style="margin:0;padding-left:20px;line-height:1.9">
+    <li>아침에 휴대폰(또는 교실 녹음기)으로 녹음을 시작합니다. 교실을 비울 때는 <b>녹음을 멈춥니다</b>.</li>
+    <li>방과 후 녹음 파일을 학교 계정 Gemini에 올리고, <a href="#daily/day">오늘 정리</a>의 <b>지시문 복사</b>를 함께 붙여 넣습니다.</li>
+    <li>Gemini의 답을 통합앱에 붙여 넣고, 학생 이름과 구분(칭찬 · 관찰 · 지도)을 훑어 고칩니다.</li>
+    <li>칭찬 학생의 문자 초안을 만들어 다듬고, 선생님이 직접 보냅니다.</li>
+    <li>쌓인 기록은 <a href="#daily/log">학생별 누가기록</a>과 <a href="#year/haeng">행동발달 평어</a>의 근거로 자동으로 들어갑니다.</li></ol></div>
+  <div class="grid g2">
+  <div class="card"><h3>🎯 정확도를 높이는 말 습관</h3><ul style="margin:0;padding-left:18px;line-height:1.8">
+    <li>칭찬할 때 <b>이름 + 행동</b>을 함께 말합니다. "하람이가 친구한테 풀이를 설명해 줬구나, 고마워."</li>
+    <li>교실 소음 속 목소리로는 학생을 구별하기 어렵습니다. <b>선생님의 말이 곧 기록의 표시</b>가 됩니다.</li>
+    <li>기억해 둘 장면은 "관찰 메모, 도윤이 오늘 토의에서 근거를 두 개 들었음"처럼 짧게 말로 남겨도 됩니다.</li>
+    <li>받아 적힌 이름이 틀리면 ③에서 한 번 학생을 골라 주세요. 다음부터는 그 이름을 알아봅니다.</li></ul></div>
+  <div class="card"><h3>📁 녹음 파일이 길 때</h3><ul style="margin:0;padding-left:18px;line-height:1.8">
+    <li>오전 · 오후(또는 교시별)로 나눠 녹음하면 Gemini가 더 꼼꼼하게 정리합니다.</li>
+    <li>나눠서 정리한 답은 같은 날짜에 여러 번 <b>읽어 들이기</b>하면 이어서 쌓입니다.</li>
+    <li>휴대폰 녹음 앱의 <b>텍스트 변환</b>(기기 안에서 처리)으로 먼저 글로 바꾼 뒤, 그 글을 Gemini에 넣는 방법도 있습니다. 녹음 파일이 밖으로 나가지 않아 더 안전합니다.</li></ul></div>
+  </div>
+  <div class="card"><h3>🔒 꼭 지켜 주세요</h3><ul style="margin:0;padding-left:18px;line-height:1.8">
+    <li><b>통신비밀보호법</b>: 선생님이 참여한 대화의 녹음은 괜찮지만, 선생님이 없는 자리의 학생끼리 대화를 녹음하면 위법 소지가 있습니다. 자리를 비울 때는 녹음을 멈춥니다.</li>
+    <li><b>개인정보</b>: 학생 목소리와 이름이 외부 AI로 갑니다. Gemini의 <b>활동 기록(학습 활용)</b>을 끄고, 학교 · 교육청의 생성형 AI 활용 지침을 확인해 주세요. 학생 · 보호자에게 미리 알리는 것을 권장합니다.</li>
+    <li>정리가 끝난 녹음 파일은 지웁니다. 통합앱에는 정리된 글만 선생님 계정 공간에 저장됩니다.</li>
+    <li><b>지도</b> 기록은 학부모 문자에 쓰이지 않고, 행동발달 평어 근거에서도 기본으로 빠집니다.</li></ul></div>`;
+}
+
+/* ================= 6. 연말 종합 ================= */
 function vYear(el) {
   const tabs = [['record', '학생별 1년 기록'], ['subj', '교과 평어'], ['chang', '창체 평어'], ['haeng', '행동발달 평어'], ['album', '학부모용 PDF'], ['close', '마감 · 백업']];
   const b = route.b || 'record';
@@ -468,6 +691,7 @@ function yRecord(el) {
     E.obs.forEach(o => items.push({ d: o.date, k: '관찰', t: o.text, c: '' }));
     if (E.p) { E.p.angel.forEach(a => items.push({ d: a.date, k: '칭찬', t: a.text, c: 'gold' })); E.p.red.forEach(a => items.push({ d: a.date, k: '지도', t: a.text, c: 'warn' })); }
     E.works.forEach(w => items.push({ d: w.date, k: '작품', t: '[' + (w.subject || '수업') + '] ' + w.title + (w.comment ? ' — ' + w.comment.slice(0, 80) : ''), c: 'blue', w }));
+    (E.daily || []).forEach(x => items.push({ d: x.date, k: x.kind === '관찰' ? '하루 관찰' : x.kind, t: (x.sit ? '[' + x.sit + '] ' : '') + x.text, c: DY.KIND_TAG[x.kind] || 'gray' }));
     E.att.forEach(a => items.push({ d: a.date, k: '출결', t: a.status + ' ' + a.days + '일', c: 'gray' }));
     E.uni.forEach(u => items.push({ d: u.date, k: '체크', t: u.text, c: 'gray' }));
     items.sort((a, b) => String(a.d || '9').localeCompare(String(b.d || '9')));
@@ -819,7 +1043,7 @@ function yClose(el) {
     downloadCsv(M.year + '_평어모음.csv', rows);
   };
   $('bk').onclick = () => {
-    const data = { app: 'teacher-master', year: M.year, exportedAt: new Date().toISOString(), settings: Object.assign({}, M.settings, { apiKey: '' }), roster: M.roster, chang: M.chang, album: M.album, drafts: M.drafts, banks: M.banks };
+    const data = { app: 'teacher-master', year: M.year, exportedAt: new Date().toISOString(), settings: Object.assign({}, M.settings, { apiKey: '' }), roster: M.roster, chang: M.chang, album: M.album, drafts: M.drafts, banks: M.banks, daily: M.daily };
     download(M.year + '_교사마스터_백업.json', JSON.stringify(data, null, 1), 'application/json');
   };
 }

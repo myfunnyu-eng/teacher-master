@@ -3,7 +3,7 @@
  * ===================================================================== */
 export const M = {
   year: 2026, settings: {}, diary: null, praise: null, pf: null,
-  roster: [], drafts: {}, banks: {}, plans: [], curr: { units: [], chang: [], guides: {} }, loadedAt: null, errors: {}
+  roster: [], drafts: {}, banks: {}, daily: {}, plans: [], curr: { units: [], chang: [], guides: {} }, loadedAt: null, errors: {}
 };
 
 export const SUBJECTS = ['국어', '도덕', '수학', '사회', '과학', '음악', '미술', '체육', '영어', '학교자율'];
@@ -219,6 +219,8 @@ export function collect(st) {
       homework: { n: hw, t: Math.max(hwT, hw) }
     };
   }
+  E.daily = [];
+  Object.keys(M.daily || {}).sort().forEach(d => ((M.daily[d] || {}).items || []).forEach(it => { if (it.sid === st.id && it.on !== false && inYear(d)) E.daily.push(Object.assign({ date: d }, it)); }));
   if (M.pf) E.works = M.pf.works.filter(w => m(w.name) && inYear(w.date || (w.createdAt && new Date(w.createdAt).toISOString()))).sort((a, b) => str(a.date).localeCompare(str(b.date)));
   return E;
 }
@@ -241,6 +243,7 @@ export function evidenceList(E) {
     if (st.length) L.push({ id: 'stat', kind: '누적 기록', text: st.join(', '), on: true, w: 1 });
     E.p.red.forEach(a => L.push({ id: a.id, kind: '지도 기록', date: a.date, text: a.text, on: false, w: 1, sensitive: true }));
   }
+  (E.daily || []).forEach(d => L.push({ id: 'd:' + d.id, kind: d.kind === '지도' ? '지도 기록' : '하루 기록', date: d.date, text: (d.kind === '관찰' ? '' : '[' + d.kind + '] ') + (d.sit ? d.sit + ': ' : '') + d.text, on: d.kind !== '지도', w: d.kind === '칭찬' ? 2 : 1, sensitive: d.kind === '지도' }));
   E.uni.forEach(u => L.push({ id: u.id, kind: '체크리스트', date: u.date, text: u.text, on: true, w: 1 }));
   E.works.forEach(w => {
     const c = w.compliments.length ? ' / 친구 칭찬 ' + w.compliments.length + '개' : '';

@@ -266,6 +266,36 @@ export async function draftChang(st, info) {
   return { jayul: clean(j.jayul), jinro: clean(j.jinro) };
 }
 
+/* ---------- 5) 하루 기록 → 학부모 칭찬 문자 본문 (여러 학생을 한 번에) ---------- */
+// list: [{ st, items:[{sit,text}] }] → { [학생ID]: 본문 }. 본문의 학생 자리는 [이름] (받침 없는 이름처럼 조사)
+export async function draftParentMsgs(list, opt) {
+  opt = opt || {};
+  const codes = list.map((x, i) => ({ code: 'S' + (i + 1), x }));
+  const block = codes.map(({ code, x }) => '(' + code + ')\n' + x.items.map(it => '- ' + (it.sit ? '[' + mask(it.sit, x.st) + '] ' : '') + mask(it.text, x.st)).join('\n')).join('\n\n');
+  const prompt = [
+    '초등학교 담임교사가 오늘 학교에서 칭찬받을 일을 한 학생의 보호자에게 보내는 짧은 문자의 "본문"을 학생별로 쓰세요.',
+    '',
+    '[작성 원칙]',
+    '- 따뜻하고 정중한 해요체로 2~3문장, 공백 포함 ' + (opt.len || 110) + '자 안팎.',
+    '- 아래 기록에 있는 구체적인 행동을 담아, 보호자가 장면을 떠올릴 수 있게 씁니다. 기록에 없는 일은 지어내지 않고, 과장하지 않습니다.',
+    '- 학생은 반드시 "[이름]"이라고만 쓰고, 조사는 받침 없는 이름처럼 붙입니다. (예: [이름]가, [이름]는, [이름]를, [이름]와, [이름]의)',
+    '- 다른 학생은 "친구"라고 씁니다.',
+    '- 인사말("안녕하세요")과 맺음말("감사합니다"), 교사 이름은 쓰지 않습니다. 본문만 씁니다.',
+    '- 지적, 비교, 성적 이야기는 쓰지 않습니다.',
+    '- 학생마다 첫머리와 표현을 다르게 써서 같은 문장이 되풀이되지 않게 합니다.',
+    opt.tone ? '- 선생님 지침: ' + opt.tone : '',
+    '',
+    '[오늘의 칭찬 기록 — 괄호 안은 학생 번호]',
+    block,
+    '',
+    '아래 JSON 형식으로만 답하세요. {"S1": "본문", "S2": "본문"}'
+  ].filter(x => x !== '').join('\n');
+  const j = parseJson(await callAI(prompt, true));
+  const out = {};
+  codes.forEach(({ code, x }) => { if (j[code]) out[x.st.id] = clean(j[code]); });
+  return out;
+}
+
 /* ---------- 4) 학부모용 앨범의 담임 편지 초안 ---------- */
 export async function draftLetter(st, summary) {
   if (useDemo()) return '[체험용 예시] 한 해 동안 ' + summary.slice(0, 80) + ' 모습을 보여 주어 고마웠어요. 앞으로도 지금처럼 밝게 자라길 응원합니다.';
