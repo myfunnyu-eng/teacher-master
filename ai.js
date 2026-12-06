@@ -61,9 +61,17 @@ export function keySource() {
   return '';
 }
 const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+/* 키 없이 쓰기: 프롬프트를 복사해 Gemini 채팅(학교 계정)에 붙여 넣고 답을 다시 붙여 넣음 */
+let manualHandler = null;
+export function setManualHandler(fn) { manualHandler = fn; }
+export function manualMode() { return M.settings.aiMode === 'manual' || !apiKey(); }
 async function callAI(prompt, wantJson) {
   const key = apiKey();
-  if (!key) throw new Error('AI 키가 없습니다. [기초데이터 → 연결·설정]에서 Gemini API 키를 넣어 주세요.');
+  if (M.settings.aiMode === 'manual' || !key) {
+    if (!manualHandler) throw new Error('AI 키가 없습니다. [기초데이터 → 연결·설정]에서 Gemini API 키를 넣거나 "복사해서 Gemini 채팅에 붙여 넣기" 방식을 고르세요.');
+    const tail = wantJson ? '\n\n[답 형식] 위에서 말한 JSON 한 덩어리로만 답하세요. 설명이나 인사말은 쓰지 마세요.' : '\n\n[답 형식] 결과 글만 쓰세요. 설명이나 인사말은 쓰지 마세요.';
+    return manualHandler(prompt + tail, wantJson);
+  }
   if (/^sk-/.test(key)) {
     const r = await fetch('https://api.openai.com/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
       body: JSON.stringify({ model: 'gpt-4o-mini', temperature: 0.8, messages: [{ role: 'user', content: prompt }], response_format: wantJson ? { type: 'json_object' } : undefined }) });
@@ -123,7 +131,7 @@ function demoText(parts, limit) {
   const t = parts.filter(Boolean).map(p => String(p).replace(/[.。]\s*$/, '') + '함.').join(' ').replace(/함함\./g, '함.');
   return '[체험용 예시] ' + t.slice(0, (limit || 500) - 12);
 }
-const useDemo = () => M.demoMode && !apiKey();
+const useDemo = () => M.demoMode && !apiKey() && M.settings.aiMode !== 'manual';
 
 /* ---------- 1) 행동특성 및 종합의견 ---------- */
 export async function draftHaeng(st, evidence, opt) {

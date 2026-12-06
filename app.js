@@ -269,6 +269,8 @@ function vSettings(el) {
     <label class="f">Gemini API 키 ${ks ? '<span class="tag">' + ks + '</span>' : '<span class="tag warn">없음</span>'}</label>
     <input type="password" id="sKey" value="${esc(S.apiKey || '')}" placeholder="비워 두면 포트폴리오·원다이어리에 저장된 키를 씁니다">
     <label class="f">모델 이름 (선택, 쉼표로 여러 개)</label><input type="text" id="sModels" value="${esc(S.models || '')}" placeholder="비워 두면 gemini-3.8-flash → gemini-3.5-flash-lite 순서">
+    <label class="f">AI 사용 방식</label><select id="sMode"><option value="auto" ${S.aiMode !== 'manual' ? 'selected' : ''}>자동: 키가 있으면 API로 바로, 없으면 Gemini 채팅에 복사·붙여 넣기</option><option value="manual" ${S.aiMode === 'manual' ? 'selected' : ''}>항상 Gemini 채팅에 복사·붙여 넣기 (API 키 안 씀)</option></select>
+    <p class="small muted">복사·붙여 넣기 방식은 API 키 없이 학교 계정 Gemini(채팅)로 씁니다. 학생마다 붙여 넣는 수고가 있지만 비용이 없습니다.</p>
     <p class="small muted">🔒 AI에는 학생 이름을 보내지 않습니다. 대상 학생은 "학생", 다른 학생은 "친구"로 바꿔 보냅니다.</p></div>
   <div class="card"><h3>글자 수 제한 (학교 기재요령에 맞게 고쳐 주세요)</h3><div class="grid g4">
     ${Object.keys(AI.DEFAULT_LIMITS).map(k => `<div><label class="f">${AI.LIMIT_LABEL[k]}</label><input type="number" data-lim="${k}" value="${L[k]}"></div>`).join('')}</div></div>
@@ -281,7 +283,7 @@ function vSettings(el) {
   el.querySelectorAll('[data-conn]').forEach(b => b.onclick = () => connectOne(b.dataset.conn));
   $('saveS').onclick = async () => {
     const newYear = Number($('sYear').value) || M.year;
-    Object.assign(S, { year: newYear, start: $('sStart').value, end: $('sEnd').value, apiKey: $('sKey').value.trim(), models: $('sModels').value.trim(), forbidden: $('sForbid').value, tone_haeng: $('tHaeng').value, tone_chang: $('tChang').value, tone_subj: $('tSubj').value, limits: {} });
+    Object.assign(S, { year: newYear, start: $('sStart').value, end: $('sEnd').value, apiKey: $('sKey').value.trim(), aiMode: $('sMode').value, models: $('sModels').value.trim(), forbidden: $('sForbid').value, tone_haeng: $('tHaeng').value, tone_chang: $('tChang').value, tone_subj: $('tSubj').value, limits: {} });
     if (newYear !== M.year) { S.start = ''; S.end = ''; }
     el.querySelectorAll('[data-lim]').forEach(i => { S.limits[i.dataset.lim] = Number(i.value) || AI.DEFAULT_LIMITS[i.dataset.lim]; });
     await saveSettings();
@@ -398,6 +400,27 @@ function editorHtml(id, text, limit, locked, rows) {
 }
 function copy(t) { navigator.clipboard.writeText(t || '').then(() => toast('복사했습니다. 나이스에 붙여 넣으세요.')); }
 window.copyText = copy;
+
+/* ---------- 키 없이 AI 쓰기: Gemini 채팅에 복사·붙여 넣기 ---------- */
+AI.setManualHandler((prompt, wantJson) => new Promise((resolve, reject) => {
+  let box = $('manual');
+  if (!box) { box = document.createElement('div'); box.id = 'manual'; document.body.appendChild(box); }
+  const who = $('busySub') && $('busySub').textContent ? ' · ' + esc($('busySub').textContent) : '';
+  box.innerHTML = `<div class="box"><div class="row"><h3 style="margin:0">Gemini 채팅으로 쓰기${who}</h3><span class="sp"></span><span class="tag">API 키 없이</span></div>
+    <ol class="small"><li><b>① 복사</b>를 누릅니다. (학생 이름은 이미 "학생/친구"로 바뀌어 있습니다)</li>
+    <li><b>② Gemini 열기</b>로 학교 계정 Gemini 채팅에 붙여 넣고 보냅니다.</li>
+    <li>Gemini의 답을 <b>통째로 복사</b>해 아래 칸에 붙여 넣고 <b>넣기</b>를 누릅니다.</li></ol>
+    <details><summary class="small muted">보낼 내용 보기</summary><textarea id="mp" readonly>${esc(prompt)}</textarea></details>
+    <div class="row" style="margin:10px 0"><button class="btn pri" id="mc">① 복사</button><a class="btn" href="https://gemini.google.com/app" target="gemini" rel="noopener">② Gemini 열기</a><span class="small muted" id="mcs"></span></div>
+    <label class="f">Gemini의 답 붙여 넣기</label><textarea id="ma" placeholder="${wantJson ? '{&quot;text&quot;: ...} 처럼 생긴 답을 그대로 붙여 넣으세요' : 'Gemini가 쓴 글을 붙여 넣으세요'}"></textarea>
+    <div class="row" style="margin-top:10px"><span class="small muted">한 학생씩 차례로 열립니다. 그만하려면 취소를 누르세요.</span><span class="sp"></span><button class="btn" id="mx">취소</button><button class="btn pri" id="mo">넣기</button></div></div>`;
+  box.classList.remove('hidden');
+  const close = () => { box.classList.add('hidden'); box.innerHTML = ''; };
+  $('mc').onclick = () => navigator.clipboard.writeText(prompt).then(() => { $('mcs').textContent = '복사했습니다. Gemini 창에 붙여 넣으세요 (Ctrl+V).'; }, () => { const t = $('mp'); t.closest('details').open = true; t.select(); $('mcs').textContent = '자동 복사가 막혔습니다. 위 칸에서 Ctrl+C 하세요.'; });
+  $('mx').onclick = () => { stopFlag = true; close(); reject(new Error('취소했습니다.')); };
+  $('mo').onclick = () => { const v = $('ma').value.trim(); if (!v) return toast('Gemini의 답을 붙여 넣어 주세요.'); close(); resolve(v); };
+  setTimeout(() => $('mc').focus(), 50);
+}));
 
 /* ---------- 학생별 1년 기록 ---------- */
 function yRecord(el) {
