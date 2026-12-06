@@ -37,7 +37,15 @@ export function covered(text, item) {
   return hit >= Math.min(2, words.length);
 }
 
-export const nameKey = n => String(n || '').replace(/\s+/g, '').replace(/[^가-힣A-Za-z]/g, '');
+/** 이름 비교용 열쇠: 번호·공백·기호를 뺌 ("3번 김철수", "03 김철수", "김철수(3)" → "김철수") */
+export const nameKey = n => String(n || '').replace(/\d+\s*번/g, '').replace(/[^가-힣A-Za-z]/g, '');
+/** "3번 김철수", "03.김철수" → { no: 3, name: '김철수' } */
+export function splitNo(raw) {
+  const v = String(raw || '').trim();
+  const m = v.match(/^(\d{1,2})\s*번?\s*[.)\-:]?\s*(.+)$/) || v.match(/^(.+?)\s*\(?(\d{1,2})번?\)?$/);
+  if (!m) return { no: 0, name: v };
+  return /^\d/.test(v) ? { no: Number(m[1]), name: m[2].trim() } : { no: Number(m[2]), name: m[1].trim() };
+}
 const str = v => (v === null || v === undefined) ? '' : String(v);
 const isDate = v => /^\d{4}-\d{2}-\d{2}/.test(str(v));
 export function ymd(v) {
@@ -66,14 +74,57 @@ function rosterFromDiary() {
     const n = str(r[ni]).trim(); return n && !/^(name|names|이름|성명)$/i.test(n);
   }).map((r, i) => ({ no: Number(r[no]) || i + 1, name: str(r[ni]).trim(), gender: gi >= 0 ? str(r[gi]) : '' }));
 }
+function rosterFromPraise() {
+  if (!M.praise) return [];
+  return M.praise.students.map((s, i) => { const sp = splitNo(s.name); return { no: Number(s.num) || sp.no || i + 1, name: sp.name, gender: s.gender || '' }; }).filter(s => nameKey(s.name));
+}
+/** 진짜 명부: 원다이어리 학생명부 + 칭찬밭 학생 (이름이 같으면 한 명). 포트폴리오 이름으로는 만들지 않음(학생이 직접 써서 제각각이라) */
+export function sourceRoster() {
+  const d = rosterFromDiary().map(s => Object.assign(s, { name: splitNo(s.name).name })), p = rosterFromPraise();
+  let list = d.length > 45 && p.length ? p : d.slice();
+  p.forEach(x => { if (!list.some(y => nameKey(y.name) === nameKey(x.name))) list.push(x); });
+  const seen = new Set();
+  return list.filter(s => { const k = nameKey(s.name); if (!k || seen.has(k)) return false; seen.add(k); return true; }).sort((a, b) => a.no - b.no);
+}
 export function autoRoster() {
-  let list = rosterFromDiary();
-  if (!list.length && M.praise) list = M.praise.students.map((s, i) => ({ no: Number(s.num) || i + 1, name: str(s.name).trim(), gender: s.gender || '' })).filter(s => s.name);
-  if (!list.length && M.pf) {
-    const seen = new Set(); M.pf.works.forEach(w => { const k = nameKey(w.name); if (k && !seen.has(k)) { seen.add(k); list.push({ no: list.length + 1, name: w.name.trim(), gender: '' }); } });
-  }
-  list.sort((a, b) => a.no - b.no);
-  return list.map((s, i) => ({ id: 's' + Date.now().toString(36) + i, no: s.no, name: s.name, gender: s.gender, aliases: [] }));
+  return sourceRoster().map((s, i) => ({ id: 's' + Date.now().toString(36) + i, no: s.no, name: s.name, gender: s.gender, aliases: [] }));
+}
+/** 명부에 없는 이름을 가장 그럴듯한 학생 1명에게 이어 줌. 애매하면(후보 2명 이상) 잇지 않음 */
+function dist1(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && ++d > 1) return false;
+  return d === 1;
+}
+export function guessStudent(raw, roster) {
+  roster = roster || M.roster;
+  const k = nameKey(raw); if (k.length < 2) return null;
+  const keysOf = s => [s.name].concat(s.aliases || []).map(nameKey).filter(Boolean);
+  const exact = roster.filter(s => keysOf(s).includes(k)); if (exact.length) return exact.length === 1 ? exact[0] : null;
+  const one = arr => arr.length === 1 ? arr[0] : null;
+  const fulls = roster.map(s => ({ s, k: nameKey(s.name) }));
+  const given = k.length === 3 && /[이아야]$/.test(k) ? k.slice(0, 2) : k; // "서연이" → 서연
+  if (given.length === 2) { const r = one(fulls.filter(x => x.k.length === 3 && x.k.slice(1) === given)); if (r) return r.s; }
+  const r1 = one(fulls.filter(x => x.k.length >= 2 && (k.includes(x.k) || (k.length >= 3 && x.k.includes(k))))); if (r1) return r1.s;
+  if (k.length >= 3) { const r2 = one(fulls.filter(x => dist1(x.k, k))); if (r2) return r2.s; }
+  return null;
+}
+/** 세 앱에 나온 이름 중 명부와 안 이어진 것을 자동으로 "다른 이름"에 붙임. 붙인 개수를 돌려줌 */
+export function autoLink() {
+  let n = 0; const ign = new Set((M.ignoreNames || []).map(nameKey));
+  rawNames().forEach(({ name }) => {
+    if (ign.has(nameKey(name)) || findStudent(name)) return;
+    const s = guessStudent(name); if (!s) return;
+    s.aliases = (s.aliases || []).concat(name); n++;
+  });
+  return n;
+}
+function rawNames() {
+  const out = [];
+  const add = (src, n) => { const v = str(n).trim(); if (v && !out.some(o => o.src === src && nameKey(o.name) === nameKey(v))) out.push({ src, name: v }); };
+  if (M.praise) M.praise.students.forEach(s => add('칭찬밭', s.name));
+  if (M.pf) M.pf.works.filter(w => inYear(w.date)).forEach(w => add('포트폴리오', w.name));
+  if (M.diary) (M.diary.sheets['관찰일지_DB'] || []).slice(1).forEach(r => str(r[1]).split(',').forEach(n => add('원다이어리 관찰일지', n)));
+  return out;
 }
 export function matcher(st) {
   const keys = new Set([st.name].concat(st.aliases || []).map(nameKey).filter(Boolean));
@@ -85,12 +136,9 @@ export function findStudent(name) {
 }
 /** 다른 앱에 있는데 명부와 이어지지 않은 이름들 */
 export function unmatchedNames() {
-  const out = [];
-  const add = (src, n) => { const v = str(n).trim(); if (v && !findStudent(v) && !out.some(o => o.src === src && nameKey(o.name) === nameKey(v))) out.push({ src, name: v }); };
-  if (M.praise) M.praise.students.forEach(s => add('칭찬밭', s.name));
-  if (M.pf) M.pf.works.filter(w => inYear(w.date)).forEach(w => add('포트폴리오', w.name));
-  if (M.diary) (M.diary.sheets['관찰일지_DB'] || []).slice(1).forEach(r => str(r[1]).split(',').forEach(n => add('원다이어리 관찰일지', n)));
-  return out;
+  const ign = new Set((M.ignoreNames || []).map(nameKey));
+  return rawNames().filter(o => !findStudent(o.name) && !ign.has(nameKey(o.name))).map(o => Object.assign(o, {
+    count: o.src === '포트폴리오' && M.pf ? M.pf.works.filter(w => inYear(w.date) && nameKey(w.name) === nameKey(o.name)).length : 0 }));
 }
 
 /* ---------------- 원다이어리 표 ---------------- */

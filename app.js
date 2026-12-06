@@ -2,7 +2,7 @@
  * app.js : 화면 (트리 메뉴 · 기초데이터 · 앱별 방 · 연말 종합)
  * ===================================================================== */
 import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store } from './data.js';
-import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate } from './model.js';
+import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate } from './model.js';
 import * as AI from './ai.js';
 
 const CFG = window.TM_CONFIG;
@@ -86,7 +86,7 @@ async function loadSources(popup) {
 }
 async function connectOne(k) {
   if (M.demoMode) return toast('체험 모드에서는 실제 앱에 연결하지 않습니다.');
-  try { busy(k === 'diary' ? '원다이어리 연결 중...' : '칭찬밭 연결 중...', 50); await connectSource(k, true); M[k] = k === 'diary' ? await loadDiary() : await loadPraise(); delete M.errors[k]; toast('연결했습니다.'); }
+  try { busy(k === 'diary' ? '원다이어리 연결 중...' : '칭찬밭 연결 중...', 50); await connectSource(k, true); M[k] = k === 'diary' ? await loadDiary() : await loadPraise(); delete M.errors[k]; await syncRoster(); toast('연결했습니다.'); }
   catch (e) { M.errors[k] = e.code === 'auth/popup-blocked' ? '팝업 차단됨' : (e.code || e.message); toast('연결 실패: ' + M.errors[k], 5000); }
   busy(null); render();
 }
@@ -100,7 +100,35 @@ async function loadYear() {
   M.album = (y && y.album) || { opts: { works: true, praise: true, roles: true, letter: true, haeng: false, subj: false, chang: false } };
   M.drafts = await store.list('tm/y' + M.year + '/drafts');
   M.banks = await store.list('tm/banks/items');
-  if (!M.roster.length && (M.diary || M.praise || M.pf)) { M.roster = autoRoster(); if (M.roster.length) await saveRoster(true); }
+  M.ignoreNames = (y && y.ignoreNames) || [];
+  await syncRoster();
+}
+/** 명부가 비었으면 원다이어리·칭찬밭으로 만들고, 다른 앱의 비슷한 이름(번호 붙은 이름, 오타, 이름만)을 자동으로 잇기 */
+async function syncRoster() {
+  if (!M.roster.length) { M.roster = autoRoster(); if (M.roster.length) return saveRoster(true); }
+  if (M.roster.length && autoLink()) await saveRoster(true);
+}
+function rosterBloated() {
+  const src = sourceRoster(); return src.length && M.roster.length > src.length + 2 ? src.length : 0;
+}
+/** 명부 정리: 원다이어리·칭찬밭 명부를 기준으로, 나머지 이름은 비슷한 학생의 "다른 이름"으로 합침 */
+async function tidyRoster() {
+  const old = M.roster, fresh = autoRoster(), dropped = [];
+  const key = s => nameKey(s.name);
+  const used = new Set();
+  old.forEach(o => { const f = fresh.find(x => key(x) === key(o) && !used.has(x)); if (f) { used.add(f); f.id = o.id; f.aliases = (o.aliases || []).slice(); o._done = true; } });
+  for (const o of old) {
+    if (o._done) { delete o._done; continue; }
+    const f = guessStudent(o.name, fresh);
+    if (!f) { dropped.push(o.name); continue; }
+    f.aliases = Array.from(new Set((f.aliases || []).concat(o.name, o.aliases || []))).filter(n => nameKey(n) !== key(f));
+    const od = M.drafts[o.id], fd = M.drafts[f.id];
+    const has = d => d && ['haeng', 'subj', 'chang', 'album'].some(k => d[k] && Object.keys(d[k]).length);
+    if (has(od) && !has(fd)) { M.drafts[f.id] = od; await saveDraft(f.id, true); }
+  }
+  const merged = old.length - fresh.length - dropped.length;
+  M.roster = fresh; autoLink(); await saveRoster(true);
+  return { before: old.length, after: fresh.length, merged: Math.max(0, merged), dropped };
 }
 async function saveYear(fields) {
   const cur = (await store.get('tm/y' + M.year)) || {};
@@ -165,7 +193,7 @@ function renderSide() {
   </ul>
   <div class="foot">${esc(M.demoMode ? '체험 모드 (가상 자료)' : (user && user.email) || '')}<br>
     <button id="reloadBtn" style="margin-top:6px">자료 새로 읽기</button> ${M.demoMode ? '<button onclick="location.href=location.pathname">체험 끝내기</button>' : '<button id="logoutBtn">로그아웃</button>'}</div>`;
-  $('reloadBtn').onclick = async () => { if (M.demoMode) { demoData(); render(); return; } busy('세 앱의 자료를 다시 읽는 중...', 40); await loadSources(false); busy(null); render(); toast('새로 읽었습니다.'); };
+  $('reloadBtn').onclick = async () => { if (M.demoMode) { demoData(); render(); return; } busy('세 앱의 자료를 다시 읽는 중...', 40); await loadSources(false); await syncRoster(); busy(null); render(); toast('새로 읽었습니다.'); };
   if ($('logoutBtn')) $('logoutBtn').onclick = () => logoutAll().then(() => location.reload());
 }
 
@@ -177,7 +205,8 @@ const hasText = (sid, k) => { const d = M.drafts[sid]; if (!d) return 0; const o
 /* ================= 🏠 한눈에 보기 ================= */
 function vHome(el) {
   head(el, '한눈에 보기', M.year + '학년도 (' + yearRange().start + ' ~ ' + yearRange().end + ')');
-  const n = M.roster.length;
+  const n = M.roster.length, bloat = rosterBloated();
+  if (bloat) el.insertAdjacentHTML('beforeend', `<div class="note" style="margin-bottom:14px">명부가 ${n}명인데 원다이어리·칭찬밭 기준 학생은 ${bloat}명입니다. <a href="#base/roster">학생 명부 → 명부 정리하기</a>로 같은 학생을 하나로 합쳐 주세요.</div>`);
   const cnt = k => M.roster.filter(s => hasText(s.id, k)).length;
   const lock = k => M.roster.filter(s => hasText(s.id, k) === 2).length;
   const subjDone = M.roster.reduce((a, s) => a + Object.values((M.drafts[s.id] || {}).subj || {}).filter(x => x && x.text).length, 0);
@@ -213,17 +242,18 @@ function vBase(el) {
   if (route.b === 'bank') return vBank(el);
   if (route.b === 'plan') return vPlan(el);
   head(el, '학생 명부', '세 앱의 자료를 이어 주는 기준입니다. 이름이 다르게 적힌 경우 "다른 이름"에 넣어 주세요.',
-    `<button class="btn" id="rebuild">원다이어리 명부로 다시 만들기</button><button class="btn" id="addSt">학생 추가</button><button class="btn pri" id="saveR">저장</button>`);
+    `<button class="btn" id="tidy">명부 정리하기</button><button class="btn" id="rebuild">원다이어리 명부로 다시 만들기</button><button class="btn" id="addSt">학생 추가</button><button class="btn pri" id="saveR">저장</button>`);
   const rows = M.roster.map((s, i) => `<tr><td style="width:70px"><input type="number" value="${s.no}" data-i="${i}" data-f="no"></td>
     <td><input type="text" value="${esc(s.name)}" data-i="${i}" data-f="name"></td>
     <td style="width:80px"><input type="text" value="${esc(s.gender || '')}" data-i="${i}" data-f="gender"></td>
     <td><input type="text" value="${esc((s.aliases || []).join(', '))}" data-i="${i}" data-f="aliases" placeholder="예: 길동, 홍길동(3)"></td>
     <td class="small muted">${linkInfo(s)}</td>
     <td><button class="btn sm warn" data-del="${i}">빼기</button></td></tr>`).join('');
-  const un = unmatchedNames();
+  const un = unmatchedNames(), bloat = rosterBloated();
+  if (bloat) el.insertAdjacentHTML('beforeend', `<div class="note gold" style="margin-bottom:14px">명부에 <b>${M.roster.length}명</b>이 있지만 원다이어리·칭찬밭 기준 학생은 <b>${bloat}명</b>입니다. 포트폴리오에 학생이 직접 쓴 이름(번호 붙은 이름, 오타, 이름만 쓴 것 등)이 따로 들어간 것 같습니다. <button class="btn sm pri" id="tidy2">명부 정리하기</button></div>`);
   el.insertAdjacentHTML('beforeend', `<div class="card"><table class="t"><thead><tr><th>번호</th><th>이름</th><th>성별</th><th>다른 이름(쉼표로 구분)</th><th>연결된 자료</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="empty">명부가 비어 있습니다. [원다이어리 명부로 다시 만들기]를 눌러 주세요.</td></tr>'}</tbody></table></div>
   <div class="card"><h3>명부와 이어지지 않은 이름 <span class="tag ${un.length ? 'gold' : ''}">${un.length}</span></h3>
-  ${un.length ? '<p class="small muted">오타, 별명, 전학생일 수 있습니다. 학생을 고르면 그 학생의 "다른 이름"으로 붙습니다.</p>' + un.map((u, i) => `<div class="row" style="margin:5px 0"><span class="tag gray">${esc(u.src)}</span><b>${esc(u.name)}</b><span class="sp"></span><select data-un="${i}" style="width:180px"><option value="">학생 선택...</option>${M.roster.map(s => '<option value="' + s.id + '">' + s.no + '. ' + esc(s.name) + '</option>').join('')}</select></div>`).join('') : '<p class="muted small">모든 이름이 명부와 이어져 있습니다. 👍</p>'}</div>`);
+  ${un.length ? '<p class="small muted">오타, 별명, 전학생일 수 있습니다. 학생을 고르면 그 학생의 "다른 이름"으로 붙습니다.</p>' + un.map((u, i) => `<div class="row" style="margin:5px 0"><span class="tag gray">${esc(u.src)}</span><b>${esc(u.name)}</b>${u.count ? ' <span class="small muted">작품 ' + u.count + '개</span>' : ''}<span class="sp"></span><select data-un="${i}" style="width:180px"><option value="">학생 선택...</option>${M.roster.map(s => '<option value="' + s.id + '">' + s.no + '. ' + esc(s.name) + '</option>').join('')}</select><button class="btn sm" data-ign="${i}" title="다른 반·시험용 이름 등은 목록에서 숨깁니다">무시</button></div>`).join('') : '<p class="muted small">모든 이름이 명부와 이어져 있습니다. 👍</p>'}</div>`);
   el.querySelectorAll('input[data-f]').forEach(inp => inp.onchange = () => {
     const s = M.roster[inp.dataset.i], f = inp.dataset.f;
     s[f] = f === 'no' ? Number(inp.value) || 0 : f === 'aliases' ? inp.value.split(',').map(x => x.trim()).filter(Boolean) : inp.value.trim();
@@ -233,6 +263,14 @@ function vBase(el) {
     const s = M.roster.find(x => x.id === sel.value); if (!s) return;
     s.aliases = (s.aliases || []).concat(un[sel.dataset.un].name); saveRoster(); render();
   });
+  el.querySelectorAll('[data-ign]').forEach(b => b.onclick = async () => { M.ignoreNames = (M.ignoreNames || []).concat(un[b.dataset.ign].name); await saveYear({ ignoreNames: M.ignoreNames }); render(); });
+  const tidy = async () => {
+    if (!sourceRoster().length) return toast('원다이어리나 칭찬밭을 먼저 연결해 주세요. 그 명부를 기준으로 정리합니다.', 5000);
+    if (!confirm('원다이어리·칭찬밭 명부(' + sourceRoster().length + '명)를 기준으로 명부를 정리합니다. 번호가 붙은 이름, 오타, 이름만 쓴 것은 비슷한 학생의 "다른 이름"으로 합칩니다. 만든 평어 초안은 지워지지 않습니다. 진행할까요?')) return;
+    busy('명부 정리 중...', 50); const r = await tidyRoster(); busy(null);
+    toast(r.before + '명 → ' + r.after + '명으로 정리했습니다.' + (r.dropped.length ? ' 어느 학생인지 못 찾아 명부에서 뺀 이름: ' + r.dropped.join(', ') + ' (실제 학생이면 [학생 추가]로 넣어 주세요)' : ''), 9000); render();
+  };
+  $('tidy').onclick = tidy; if ($('tidy2')) $('tidy2').onclick = tidy;
   $('saveR').onclick = () => { M.roster.sort((a, b) => a.no - b.no); saveRoster(); render(); };
   $('addSt').onclick = () => { M.roster.push({ id: 's' + Date.now().toString(36), no: M.roster.length + 1, name: '', gender: '', aliases: [] }); render(); };
   $('rebuild').onclick = () => {
