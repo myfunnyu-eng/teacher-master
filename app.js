@@ -843,6 +843,19 @@ function ySubj(el) {
   const withXl = rowsInfo.filter(r => r.xl.length).length;
   const xbank = xlBankFor(subj, sem);
   const xmeta = M.xlMeta[sem];
+  // 평가 기록 준비 점검: 수행평가 + 엑셀 활동 + 포트폴리오 활동 평어가 있는 수업 → 문장 수만큼 있는지, 기록이 없는 교육과정 단원은 어디인지
+  const recs = [];
+  const addRec = (label, unit) => { const k = String(label || '').replace(/\s/g, ''); if (k && !recs.some(r => r.k === k)) recs.push({ k, label: String(label), unit: unit || '' }); };
+  items.forEach(p => addRec(p.content, p.unit));
+  rowsInfo.forEach(r => r.xl.forEach(i => { if (rowsInfo.some(o => o.xl.some(j => j.label === i.label && j.text))) addRec(i.label); }));
+  xbank.forEach(b => addRec(b.label));
+  rowsInfo.forEach(r => r.works.forEach(w => { if (w.eval) addRec(w.title); }));
+  const unitHit = u => {
+    const n = (String(u.unit).match(/^(\d+)/) || [])[1], core = String(u.unit).replace(/^\d+[.\s]*/, '').replace(/\s/g, '').slice(0, 4);
+    return recs.some(r => r.unit === u.unit || (n && (r.k.indexOf(n + '단원') >= 0 || new RegExp('^' + n + '[.\\s]').test(r.label))) || (core.length >= 2 && r.k.indexOf(core) >= 0));
+  };
+  const needLo = Number(String(sents).split('~')[0]) || 3, needHi = Number(String(sents).split('~')[1]) || needLo;
+  const noRecUnits = units.filter(u => !/^(수학\s*잇기|학기\s*[말초]|계|합계|소계|단원\s*도입)$/.test(String(u.unit).trim()) && !unitHit(u));
   el.innerHTML = `<div class="row" style="margin-bottom:10px">${SUBJECTS.map(x => `<a class="btn sm ${x === subj ? 'pri' : ''}" href="#year/subj/${encodeURIComponent(x)}">${x === '학교자율' ? '학교자율시간' : x}</a>`).join('')}</div>
   <div class="card"><div class="row"><h3 style="margin:0">${subj === '학교자율' ? '학교자율시간' : subj} · 최종 평어</h3><span class="sp"></span>
     <select id="ssem" style="width:100px">${SEMS.map(x => `<option ${x === sem ? 'selected' : ''}>${x}</option>`).join('')}</select>
@@ -850,6 +863,8 @@ function ySubj(el) {
     <label class="btn sm" title="학생별 활동 평어가 담긴 엑셀(번호·이름 + 교과별 열)을 이 학기 자료로 불러옵니다">엑셀 평어 불러오기<input type="file" id="xlf" accept=".xlsx,.xls" class="hidden"></label><button class="btn sm" id="paste">수준 붙여넣기</button><button class="btn sm" id="csv">CSV</button><button class="btn sm" id="sr" title="확정하지 않은 학생의 평어를 모두 새로 씁니다. 이전 글은 되돌리기로 돌아갈 수 있습니다.">모두 다시 쓰기</button><button class="btn sm pri" id="sb">빈 학생 모두 AI 초안</button></div>
     <p class="small muted" style="margin:8px 0 0">① 포트폴리오 활동 평어: ${withEval}/${rowsInfo.length}명에게 있음 &nbsp;· 엑셀 활동 평어: ${withXl}/${rowsInfo.length}명${xmeta ? ' <span title="' + esc(xmeta.file) + '">(' + esc(xmeta.file.slice(0, 24)) + ', ' + new Date(xmeta.at).toLocaleDateString() + ')</span>' : ''}${xbank.length ? ' · 엑셀 수준별 기준 ' + xbank.length + '개' : ''} &nbsp;② 평가계획(수행평가): ${items.length}개 ${items.length ? '' : '— <a href="#base/plan">기초데이터 → 교과 평가계획</a>에서 불러오세요'} &nbsp;③ 단원별 주요 활동: 교육과정 ${units.length}단원 · 포트폴리오 수업 ${pfClasses.length}개 · 원다이어리 수업 기록 ${lessons.length}건
     ${(M.banks['subj_' + subj] || {}).text ? ' · 문장 은행 ✓' : ''}</p>
+    <div class="note ${recs.length >= needLo ? 'green' : 'gold'}" style="margin-top:8px;font-size:13px">평가 기록 <b>${recs.length}개</b> (수행평가 ${items.length} · 엑셀 활동 · 포트폴리오 평어 수업) — ${sents}문장에는 ${needLo === needHi ? needLo : needLo + '~' + needHi}개가 필요합니다. ${recs.length >= needLo ? '충분합니다.' : '<b>' + (needLo - recs.length) + '개 이상 더 필요합니다.</b> 아래 단원 중에서 엑셀이나 포트폴리오에 평가 기록을 더해 주세요.'}
+      ${noRecUnits.length ? `<details ${recs.length < needLo ? 'open' : ''} style="margin-top:6px"><summary class="small">기록이 없는 교육과정 단원 ${noRecUnits.length}개 (${sem})</summary><div class="small" style="margin-top:4px">${noRecUnits.map(u => { const star = u.acts.filter(a => /★/.test(a)); return '<div>· <b>' + esc(u.unit) + '</b>' + (u.month ? ' <span class="muted">' + esc(u.month) + '월~</span>' : '') + (star.length ? ' <span class="muted">— ★ ' + esc(star.join(', ').replace(/★/g, '')) + '</span>' : '') + '</div>'; }).join('')}</div></details>` : (units.length ? '' : ' <span class="muted">(교육과정 단원 자료가 없어 단원별 점검은 못 합니다)</span>')}</div>
     ${items.length ? `<details style="margin-top:8px"><summary class="small"><b>이번 ${sem} 수행평가 ${items.length}개</b> — 평어에 반드시 들어갑니다</summary>${items.map((p, i) => `<div class="ev"><span class="d">${esc(p.month)}</span><span class="tx"><b>${i + 1}. ${esc(p.content)}</b> <span class="muted small">[${esc(p.unit)}] ${esc(p.type)}</span>${p.lv && p.lv.상 ? '<div class="small muted">상: ' + esc(p.lv.상) + '</div>' : ''}</span></div>`).join('')}</details>` : ''}
     <div id="pasteBox" class="hidden" style="margin-top:10px"><textarea id="pasteTa" placeholder="엑셀에서 [이름 · 수행평가1 수준 · 수행평가2 수준 ...] 순서로 복사해 붙여 넣으세요 (수준: 상/중/하)"></textarea><button class="btn sm pri" id="pasteGo" style="margin-top:6px">적용</button></div></div>
   ${rowsInfo.map(({ s, X, T, works, xl }) => {
