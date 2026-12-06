@@ -109,7 +109,7 @@ function bankSample(kind, keys, n) {
 }
 function styleBlock(kind, keys) {
   const s = bankSample(kind, keys, 6);
-  const own = String(M.settings['tone_' + kind] || '').trim();
+  const own = String(M.settings['tone_' + kind] || (/^subj_/.test(kind) ? M.settings.tone_subj : '') || '').trim();
   return (own ? '[선생님 작성 지침]\n' + own + '\n\n' : '') + (s ? '[문체 참고 예시 — 표현을 그대로 베끼지 말고 문체만 참고]\n' + s + '\n\n' : '');
 }
 
@@ -135,14 +135,16 @@ export async function draftHaeng(st, evidence, opt) {
     STYLE,
     '- 우선순위: 담임교사 키워드·의견 > 관찰일지 > 칭찬·역할·미션 등 누적 기록 > 작품 기록.',
     '- 구체적인 행동 사례를 근거로 특성을 서술하고(예: 어떤 상황에서 어떻게 행동함), 막연한 칭찬만 나열하지 않습니다.',
-    '- 부족한 점은 "~한다면 더욱 성장할 것으로 기대됨"처럼 성장 가능성으로 순화하여 마지막에 짧게 씁니다.',
-    '- "지도 기록"은 직접 쓰지 말고 성장 방향을 제시할 때만 완곡하게 참고합니다.',
+    '- 글 전체를 학생의 장점과 칭찬 중심으로 씁니다. 단점은 쓰지 않는 것이 기본입니다.',
+    '- [성장이 필요한 점]이 "없음"이 아닐 때만, 마지막에 한 문장으로 아주 완곡하게 다루고 반드시 발전 가능성과 함께 긍정적으로 감쌉니다. (예: "~하는 습관을 기른다면 더욱 크게 성장할 것으로 기대됨.")',
+    '- "지도 기록"은 단점으로 쓰지 않습니다. 쓰더라도 그 뒤의 노력·변화·성장 모습으로만 긍정적으로 표현합니다.',
+    '- 마지막 문장은 앞으로의 성장과 가능성에 대한 기대로 따뜻하게 마무리합니다.',
     '- 공백 포함 ' + Math.round(limit * 0.88) + '~' + limit + '자로 쓰고 ' + limit + '자를 넘기지 않습니다.',
     opt.tone ? '- 글의 분위기: ' + opt.tone : '',
     '',
     styleBlock('haeng', (opt.keywords || '').split(/[,\s]+/)),
     '[담임교사 키워드(강점)] ' + (mask(opt.keywords, st) || '없음'),
-    '[성장이 필요한 점] ' + (mask(opt.growth, st) || '없음'),
+    '[성장이 필요한 점 — 있을 때만, 발전 가능성과 함께 긍정적으로] ' + (mask(opt.growth, st) || '없음'),
     opt.memo ? '[추가 메모] ' + mask(opt.memo, st) : '',
     '',
     '[1년 기록 — 괄호 안은 근거 번호]',
@@ -155,28 +157,39 @@ export async function draftHaeng(st, evidence, opt) {
   return { text: clean(j.text), basis: Array.isArray(j.basis) ? j.basis.map(String) : [] };
 }
 
-/* ---------- 2) 교과 세부능력 및 특기사항 ---------- */
+/* ---------- 2) 교과 평어 : 포트폴리오 활동 평어 + 평가계획 → 3~4문장 ---------- */
 export async function draftSubject(st, subj, info) {
   const limit = (M.settings.limits || DEFAULT_LIMITS).subj;
-  if (useDemo()) return { text: demoText([info.memo, ...(info.works || []).map(w => w.title + ' 활동에 참여')], Math.min(limit, 250)) };
-  const works = (info.works || []).map(w => '- ' + w.date + ' ' + w.title + (w.comment ? ' / 학생 소감: ' + mask(w.comment.slice(0, 200), st) : '') + (w.eval ? ' / 교사 평가: ' + mask(w.eval, st) : '')).join('\n');
+  const items = info.items || [], works = info.works || [], sents = info.sents || '3~4';
+  if (useDemo()) return { text: demoText([info.memo, ...items.map(p => p.content.replace(/하기$/, '') + (p.level === '하' ? '하려고 노력' : '하는 활동에 적극 참여')), ...works.filter(w => w.eval).map(w => w.eval.replace(/[.]\s*$/, '').replace(/함$/, ''))], Math.min(limit, 400)) };
+  const wk = works.map(w => '- ' + (w.date || '') + ' [' + w.title + '] ' + (w.eval ? '활동 평어: ' + mask(w.eval, st) : '(활동 평어 없음)') + (w.comment ? ' / 학생 소감: ' + mask(w.comment.slice(0, 150), st) : '')).join('\n');
+  const plan = items.map((p, i) => [
+    (i + 1) + ') ' + (p.month ? p.month + ' ' : '') + '[' + p.unit + '] ' + p.content + (p.type ? ' (' + p.type + ')' : ''),
+    '   성취기준: ' + p.std,
+    '   이 학생의 수준: ' + (p.level || '미입력') + (p.level && p.lv && p.lv[p.level] ? ' → 기준: ' + p.lv[p.level] : (p.lv && p.lv.중 ? ' (참고 기준: ' + p.lv.중 + ')' : ''))
+  ].join('\n')).join('\n');
   const units = Array.from(new Set((info.lessons || []).map(l => l.text))).slice(0, 25).join(', ');
   const prompt = [
-    '당신은 초등학교 교사의 "' + subj + '" 교과 세부능력 및 특기사항 작성을 돕는 보조자입니다.',
+    '당신은 초등학교 담임교사의 "' + (subj === '학교자율' ? '학교자율시간' : subj) + '" 교과 평어(세부능력 및 특기사항) 작성을 돕는 보조자입니다.',
+    '선생님은 수업 활동마다 포트폴리오에 활동 평어를 써 두었습니다. 이것들을 모아 이 교과의 최종 평어를 ' + sents + '문장으로 씁니다.',
     '',
     '[작성 원칙]',
     STYLE,
-    '- 성취기준과 관련된 구체적 학습 활동과 그 활동에서 드러난 학생의 지식·기능·태도를 씁니다.',
-    '- 성취 수준에 맞게 쓰되, 낮은 수준이어도 노력과 성장 가능성 중심으로 긍정적으로 표현합니다.',
-    '- 공백 포함 ' + Math.round((info.len || 250) * 0.8) + '~' + Math.min(info.len || 250, limit) + '자로 씁니다.',
+    '- 자료 우선순위: ① 학교 평가계획의 수행평가 ② 포트폴리오 활동 평어 ③ 단원별 주요 활동(수업 기록).',
+    items.length ? '- [수행평가] 항목은 하나도 빠짐없이 모두 담습니다. 각 활동이 무엇이었는지(평가 내용) 구체적으로 드러나게 쓰고, 같은 활동의 포트폴리오 활동 평어가 있으면 그 내용으로 학생의 모습을 구체화합니다.' : '- 학교 평가계획이 없으므로 포트폴리오 활동 평어와 단원별 주요 활동을 바탕으로 씁니다.',
+    '- 포트폴리오 활동 평어가 없거나 부족한 활동은 학생의 수준과 기준 문장, 단원 주요 활동을 바탕으로 씁니다.',
+    '- 활동이 문장 수보다 많으면 비슷한 활동을 한 문장에 묶어 ' + sents + '문장을 지킵니다. 마지막 문장은 이 교과에서 드러난 학생의 강점이나 태도로 마무리합니다.',
+    '- 수준이 "하"여도 "~하려고 노력함", "~할 수 있게 됨"처럼 노력과 성장 중심으로 긍정적으로 씁니다. "상·중·하", "수준", "평가" 같은 낱말과 성취기준 번호는 쓰지 않습니다.',
+    '- 공백 포함 ' + limit + '자를 넘기지 않습니다.',
     '',
-    styleBlock('subj_' + subj, units.split(', ').slice(0, 5)),
-    '[성취 수준] ' + (info.level || '미입력'),
-    '[교사 메모·관찰] ' + (mask(info.memo, st) || '없음'),
-    units ? '[이 교과에서 배운 내용(학급 공통)] ' + units : '',
-    works ? '[학생의 이 교과 작품·평가 기록]\n' + works : '',
+    styleBlock('subj_' + subj, items.map(p => p.content.split(' ')[0])),
+    items.length ? '[① 이번 학기 수행평가 — 반드시 모두 포함]\n' + plan : '',
     '',
-    '아래 JSON 형식으로만 답하세요. {"text": "완성된 문단"}'
+    wk ? '[② 포트폴리오 활동 평어]\n' + wk : '[② 포트폴리오 활동 평어] 없음',
+    units ? '\n[③ 단원별 주요 활동(학급 공통)] ' + units : '',
+    info.memo ? '\n[교사 메모] ' + mask(info.memo, st) : '',
+    '',
+    '아래 JSON 형식으로만 답하세요. {"text": "완성된 최종 평어 한 문단"}'
   ].filter(x => x !== '').join('\n');
   return { text: clean(parseJson(await callAI(prompt, true)).text) };
 }

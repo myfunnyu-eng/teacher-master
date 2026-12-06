@@ -6,7 +6,36 @@ export const M = {
   roster: [], drafts: {}, banks: {}, loadedAt: null, errors: {}
 };
 
-export const SUBJECTS = ['국어', '수학', '사회', '과학', '영어', '도덕', '음악', '미술', '체육', '학교자율'];
+export const SUBJECTS = ['국어', '도덕', '수학', '사회', '과학', '음악', '미술', '체육', '영어', '학교자율'];
+
+/* 교과 평가계획 (학기·교과·단원·평가내용·성취기준·상중하 기준) — 탭으로 구분된 표를 읽음 */
+export function parsePlanTsv(text) {
+  const rows = String(text || '').split(/\r?\n/).map(l => l.split('\t'));
+  if (!rows.length) return [];
+  const h = rows[0].map(s => s.trim());
+  const ix = n => h.findIndex(x => x.replace(/\s/g, '') === n);
+  const c = { sem: ix('학기'), subj: ix('교과'), unit: ix('단원'), area: ix('영역'), std: ix('성취기준'), content: ix('평가내용'), type: ix('유형'), month: ix('시기'), elem: ix('평가요소'), how: ix('수업평가방법'), a: ix('상'), b: ix('중'), d: ix('하') };
+  if (c.subj < 0 || c.content < 0) throw new Error('첫 줄에 "교과"와 "평가내용" 열이 있어야 합니다.');
+  const g = (r, k) => c[k] >= 0 ? String(r[c[k]] || '').trim() : '';
+  return rows.slice(1).filter(r => g(r, 'subj') && g(r, 'content')).map((r, i) => ({
+    id: 'p' + i + '_' + (g(r, 'std').match(/\[([^\]]+)\]/) || [0, ''])[1].replace(/[^0-9A-Za-z가-힣-]/g, ''),
+    sem: g(r, 'sem') || '2학기', subj: g(r, 'subj'), unit: g(r, 'unit'), area: g(r, 'area'), std: g(r, 'std'), content: g(r, 'content'),
+    type: g(r, 'type'), month: g(r, 'month'), elem: g(r, 'elem'), how: g(r, 'how'), lv: { 상: g(r, 'a'), 중: g(r, 'b'), 하: g(r, 'd') }
+  }));
+}
+export function plansFor(subj, sem) {
+  return (M.plans || []).filter(p => p.subj === subj && (!sem || sem === '전체' || p.sem === sem));
+}
+/** 평어에 평가 활동이 들어갔는지 대략 확인 (평가내용의 핵심 낱말이 문장에 있는지) */
+export function covered(text, item) {
+  const t = String(text || '').replace(/\s/g, '');
+  const words = String(item.content || '').replace(/[()×,·‘’'"]/g, ' ').split(/\s+/)
+    .map(w => w.replace(/(하기|하며|하고|에서|으로|에게|을|를|이|가|의|에|와|과|은|는|로|기)$/, ''))
+    .filter(w => w.length >= 2 && !/^(알고|알기|이해|자신|여러|가지|다양한|통해|활동)$/.test(w));
+  if (!words.length) return true;
+  const hit = words.filter(w => t.indexOf(w) >= 0).length;
+  return hit >= Math.min(2, words.length);
+}
 
 export const nameKey = n => String(n || '').replace(/\s+/g, '').replace(/[^가-힣A-Za-z]/g, '');
 const str = v => (v === null || v === undefined) ? '' : String(v);
