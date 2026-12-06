@@ -79,20 +79,42 @@ async function callAI(prompt, wantJson) {
     return (await r.json()).choices[0].message.content;
   }
   const models = Array.from(new Set((M.settings.models ? String(M.settings.models).split(',').map(s => s.trim()).filter(Boolean) : []).concat(M.pf && M.pf.geminiModel ? [M.pf.geminiModel] : [], GEMINI_MODELS)));
-  let last = null;
+  let last = null, daily = 0;
   for (const mdl of models) {
-    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + mdl + ':generateContent', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: Object.assign({ temperature: 0.8 }, wantJson ? { responseMimeType: 'application/json' } : {}) })
-    });
+    if (dayFull.has(mdl)) { daily++; continue; }
+    let r, tries = 0;
+    while (true) {
+      r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + mdl + ':generateContent', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: Object.assign({ temperature: 0.8 }, wantJson ? { responseMimeType: 'application/json' } : {}) })
+      });
+      if (r.status !== 429 && r.status !== 503) break;
+      const info = await r.text().catch(() => '');
+      // 하루 한도: 다음 모델로 넘어감 / 1분 한도·서버 혼잡: 기다렸다 다시
+      if (r.status === 429 && /PerDay|per day|daily/i.test(info)) { dayFull.add(mdl); break; }
+      if (++tries > 4) break;
+      const m = info.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
+      const sec = Math.min(70, Math.max(5, m ? Math.ceil(Number(m[1])) + 2 : 20 * tries));
+      await waitWithNotice(sec, r.status === 503 ? 'AI 서버가 붐빕니다' : '1분 사용 한도에 걸렸습니다');
+    }
     if (r.status === 404) { last = '모델 없음: ' + mdl; continue; }
-    if (r.status === 429) throw new Error('AI 사용 한도에 걸렸습니다. 1분쯤 뒤에 다시 시도해 주세요.');
+    if (dayFull.has(mdl)) { daily++; last = '오늘 사용 한도 다 씀: ' + mdl; continue; }
+    if (r.status === 429 || r.status === 503) throw new Error('AI 사용 한도에 걸렸습니다. 몇 분 뒤에 [빈 학생 모두 AI 초안]을 다시 누르면 남은 학생부터 이어서 씁니다.');
     if (!r.ok) throw new Error('AI 오류 ' + r.status + ': ' + (await r.text()).slice(0, 200));
     const j = await r.json(), c = j.candidates && j.candidates[0];
     if (!c || !c.content) throw new Error('AI가 결과를 돌려주지 않았습니다.');
     return c.content.parts.filter(p => !p.thought).map(p => p.text || '').join('');
   }
+  if (daily) throw new Error('오늘의 AI 사용 한도(하루)를 다 썼습니다. 내일 이어서 하거나, [연결 · 설정 → AI 사용 방식]을 "Gemini 채팅에 복사·붙여 넣기"로 바꿔 계속할 수 있습니다.');
   throw new Error(last || 'AI 호출 실패');
+}
+/* 하루 한도를 다 쓴 모델 (이번 접속 동안 기억) */
+const dayFull = new Set();
+let waitHandler = null;
+export function setWaitHandler(fn) { waitHandler = fn; }
+async function waitWithNotice(sec, why) {
+  for (let s = sec; s > 0; s--) { if (waitHandler) waitHandler(why + ' · ' + s + '초 뒤 이어서 씁니다'); await new Promise(r => setTimeout(r, 1000)); }
+  if (waitHandler) waitHandler('');
 }
 function parseJson(s) {
   s = String(s || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();

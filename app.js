@@ -21,6 +21,7 @@ function busy(msg, pct, sub, canStop) {
   $('busy').classList.remove('hidden'); $('busyMsg').textContent = msg; $('busyBar').style.width = (pct || 0) + '%'; $('busySub').textContent = sub || '';
   $('busyStop').classList.toggle('hidden', !canStop);
 }
+AI.setWaitHandler(msg => { const el = $('busySub'); if (!el) return; if (el.dataset.base === undefined) el.dataset.base = el.textContent; el.textContent = msg ? el.dataset.base + ' · ⏳ ' + msg : el.dataset.base; if (!msg) delete el.dataset.base; });
 $('busyStop').onclick = () => { stopFlag = true; $('busySub').textContent = '지금 작업이 끝나면 멈춥니다...'; };
 function gate(html) { $('gate').innerHTML = '<div class="box">' + html + '</div>'; $('gate').classList.remove('hidden'); $('app').classList.add('hidden'); }
 function showApp() { $('gate').classList.add('hidden'); $('app').classList.remove('hidden'); }
@@ -539,7 +540,7 @@ async function batch(kind, label, fn) {
   stopFlag = false; let ok = 0, fail = 0;
   for (let i = 0; i < targets.length && !stopFlag; i++) {
     busy(label + ' 초안 만드는 중... (' + (i + 1) + '/' + targets.length + ')', Math.round(i / targets.length * 100), targets[i].name, true);
-    try { await fn(targets[i]); ok++; } catch (e) { fail++; console.warn(e); if (/한도|키가 없/.test(e.message)) { toast(e.message, 6000); break; } }
+    try { await fn(targets[i]); ok++; } catch (e) { fail++; console.warn(e); if (/한도|키가 없/.test(e.message)) { toast(e.message, 12000); break; } }
   }
   busy(null); toast('완료: ' + ok + '명' + (fail ? ', 실패 ' + fail + '명' : ''), 4000); render();
 }
@@ -608,7 +609,7 @@ function ySubj(el) {
     if (!t.length) return toast('빈 학생이 없습니다.');
     if (!confirm(subj + ' 평어 초안을 ' + t.length + '명 만듭니다. 진행할까요?')) return;
     stopFlag = false; let ok = 0;
-    for (let i = 0; i < t.length && !stopFlag; i++) { busy(subj + ' 초안 (' + (i + 1) + '/' + t.length + ')', Math.round(i / t.length * 100), t[i].s.name, true); try { await gen(t[i]); ok++; } catch (e) { toast(e.message, 6000); if (/한도|키가 없/.test(e.message)) break; } }
+    for (let i = 0; i < t.length && !stopFlag; i++) { busy(subj + ' 초안 (' + (i + 1) + '/' + t.length + ')', Math.round(i / t.length * 100), t[i].s.name, true); try { await gen(t[i]); ok++; } catch (e) { toast(e.message, 12000); if (/한도|키가 없/.test(e.message)) break; } }
     busy(null); toast(ok + '명 완료'); render();
   };
   $('paste').onclick = () => $('pasteBox').classList.toggle('hidden');
