@@ -197,7 +197,7 @@ export async function draftHaeng(st, evidence, opt) {
 export async function draftSubject(st, subj, info) {
   const limit = (M.settings.limits || DEFAULT_LIMITS).subj;
   const items = info.items || [], works = info.works || [], sents = info.sents || '3~4';
-  if (useDemo()) return { text: demoText([info.memo, ...items.map(p => p.content.replace(/하기$/, '') + (p.level === '하' ? '하려고 노력' : '하는 활동에 적극 참여')), ...works.filter(w => w.eval).map(w => w.eval.replace(/[.]\s*$/, '').replace(/함$/, ''))], Math.min(limit, 400)) };
+  if (useDemo()) return { text: demoText([info.memo, ...items.map(p => p.content.replace(/하기$/, '') + (p.level === '하' ? '하는 방법을 익' : '하는 활동을 수행')), ...works.filter(w => w.eval).map(w => w.eval.replace(/[.]\s*$/, '').replace(/함$/, ''))], Math.min(limit, 400)) };
   const wk = works.map(w => '- ' + (w.date || '') + ' [' + w.title + '] ' + (w.eval ? '활동 평어: ' + mask(w.eval, st) : '(활동 평어 없음)') + (w.comment ? ' / 학생 소감: ' + mask(w.comment.slice(0, 150), st) : '')).join('\n');
   const plan = items.map((p, i) => [
     (i + 1) + ') ' + (p.month ? p.month + ' ' : '') + '[' + p.unit + '] ' + p.content + (p.type ? ' (' + p.type + ')' : ''),
@@ -217,8 +217,14 @@ export async function draftSubject(st, subj, info) {
     items.length ? '- [수행평가] 항목은 하나도 빠짐없이 모두 담습니다. 각 활동이 무엇이었는지(평가 내용) 구체적으로 드러나게 쓰고, 같은 활동의 포트폴리오 활동 평어가 있으면 그 내용으로 학생의 모습을 구체화합니다.' : '- 학교 평가계획이 없으므로 포트폴리오 활동 평어와 단원별 주요 활동을 바탕으로 씁니다.',
     '- 포트폴리오 활동 평어가 없거나 부족한 활동은 학생의 수준과 기준 문장, ③ 단원별 주요 활동과 포트폴리오 수업 기록을 바탕으로 씁니다.',
     '- 수행평가가 없거나 적으면 ③에서 ★ 평가 차시와 포트폴리오 수업 중 대표 활동 2~3개를 골라 씁니다.',
-    '- 활동이 문장 수보다 많으면 비슷한 활동을 한 문장에 묶어 ' + sents + '문장을 지킵니다. 마지막 문장은 이 교과에서 드러난 학생의 강점이나 태도로 마무리합니다.',
-    '- 수준이 "하"여도 "~하려고 노력함", "~할 수 있게 됨"처럼 노력과 성장 중심으로 긍정적으로 씁니다. "상·중·하", "수준", "평가" 같은 낱말과 성취기준 번호는 쓰지 않습니다.',
+    '- 활동이 문장 수보다 많으면 비슷한 활동을 한 문장에 묶어 ' + sents + '문장을 지킵니다.',
+    '',
+    '[교과 평어 문체 — 행동발달과 다르게 "결과" 중심으로]',
+    '- 각 문장은 "어떤 활동에서 무엇을 어떻게 해냈는지(할 수 있는지)"라는 학습 결과만 씁니다. 예: "~을 읽고 인물의 마음을 짐작하여 까닭과 함께 말함.", "~의 원리를 이해하고 ~을 바르게 계산함.", "~을 관찰하여 특징을 기록하고 공통점과 차이점을 설명함."',
+    '- 정성적인 표현은 넣지 않습니다: 태도·성품·감정·칭찬 꾸밈말(성실하게, 적극적으로, 즐겁게, 열심히, 흥미를 가지고, 뛰어난, 돋보임, 인상적임, 훌륭함, 우수함, 자신감 있게 등)과 미래 기대 문장(~이 기대됨, ~할 것으로 보임)은 쓰지 않습니다.',
+    '- 포트폴리오 활동 평어에 칭찬·태도 표현이 있어도 그 안의 학습 결과(무엇을 했고 무엇을 할 수 있는지)만 뽑아 씁니다.',
+    '- 문장 끝은 "~함.", "~할 수 있음.", "~을 설명함.", "~을 표현함."처럼 결과를 나타내는 명사형으로 맺고, "~보임.", "~기대됨."은 쓰지 않습니다.',
+    '- 수준이 "하"이면 할 수 있게 된 부분까지만 사실대로 씁니다(예: "~을 도움을 받아 ~함."). "상·중·하", "수준", "평가" 같은 낱말과 성취기준 번호는 쓰지 않습니다.',
     '- 공백 포함 ' + limit + '자를 넘기지 않습니다.',
     '',
     styleBlock('subj_' + subj, items.map(p => p.content.split(' ')[0])),

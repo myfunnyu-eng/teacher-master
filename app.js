@@ -796,7 +796,7 @@ function ySubj(el) {
   <div class="card"><div class="row"><h3 style="margin:0">${subj === '학교자율' ? '학교자율시간' : subj} · 최종 평어</h3><span class="sp"></span>
     <select id="ssem" style="width:100px">${SEMS.map(x => `<option ${x === sem ? 'selected' : ''}>${x}</option>`).join('')}</select>
     <select id="ssent" style="width:120px">${['2~3', '3~4', '4~5'].map(n => `<option value="${n}" ${sents === n ? 'selected' : ''}>${n}문장</option>`).join('')}</select>
-    <button class="btn sm" id="paste">수준 붙여넣기</button><button class="btn sm" id="csv">CSV</button><button class="btn sm pri" id="sb">빈 학생 모두 AI 초안</button></div>
+    <button class="btn sm" id="paste">수준 붙여넣기</button><button class="btn sm" id="csv">CSV</button><button class="btn sm" id="sr" title="확정하지 않은 학생의 평어를 모두 새로 씁니다. 이전 글은 되돌리기로 돌아갈 수 있습니다.">모두 다시 쓰기</button><button class="btn sm pri" id="sb">빈 학생 모두 AI 초안</button></div>
     <p class="small muted" style="margin:8px 0 0">① 포트폴리오 활동 평어: ${withEval}/${rowsInfo.length}명에게 있음 &nbsp;② 평가계획(수행평가): ${items.length}개 ${items.length ? '' : '— <a href="#base/plan">기초데이터 → 교과 평가계획</a>에서 불러오세요'} &nbsp;③ 단원별 주요 활동: 교육과정 ${units.length}단원 · 포트폴리오 수업 ${pfClasses.length}개 · 원다이어리 수업 기록 ${lessons.length}건
     ${(M.banks['subj_' + subj] || {}).text ? ' · 문장 은행 ✓' : ''}</p>
     ${items.length ? `<details style="margin-top:8px"><summary class="small"><b>이번 ${sem} 수행평가 ${items.length}개</b> — 평어에 반드시 들어갑니다</summary>${items.map((p, i) => `<div class="ev"><span class="d">${esc(p.month)}</span><span class="tx"><b>${i + 1}. ${esc(p.content)}</b> <span class="muted small">[${esc(p.unit)}] ${esc(p.type)}</span>${p.lv && p.lv.상 ? '<div class="small muted">상: ' + esc(p.lv.상) + '</div>' : ''}</span></div>`).join('')}</details>` : ''}
@@ -809,7 +809,7 @@ function ySubj(el) {
       ${works.length ? works.map(w => `<label class="ev ${X.offW[w.id] ? 'off' : ''}"><input type="checkbox" data-w="${s.id}" data-wid="${esc(w.id)}" ${X.offW[w.id] ? '' : 'checked'}><span class="d">${esc((w.date || '').slice(5))}</span><span class="tx"><b>${esc(w.title)}</b> ${w.eval ? esc(w.eval) : '<span class="muted">(활동 평어 없음)</span>'}</span></label>`).join('') : '<div class="small muted" style="margin:6px 0">이 학기 포트폴리오 활동이 없습니다. 평가계획·단원 활동으로 작성합니다.</div>'}
       <textarea data-memo="${s.id}" style="min-height:44px;margin-top:6px" placeholder="교사 메모 (선택)">${esc(X.memo || '')}</textarea></div>
     <div><textarea data-tx="${s.id}" style="min-height:150px" ${X.locked ? 'readonly' : ''}>${esc(X.text || '')}</textarea>
-      <div class="row"><span class="cwrap">${counterHtml(X.text, limit)}</span><span class="sp"></span><button class="btn sm" data-g="${s.id}" ${X.locked ? 'disabled' : ''}>🤖 초안</button><button class="btn sm" data-c="${s.id}">복사</button><button class="btn sm" data-l="${s.id}">${X.locked ? '확정 풀기' : '확정'}</button></div>
+      <div class="row"><span class="cwrap">${counterHtml(X.text, limit)}</span><span class="sp"></span><button class="btn sm" data-g="${s.id}" ${X.locked ? 'disabled' : ''}>🤖 초안</button>${(X.hist || []).some(h => h.text !== X.text) && !X.locked ? '<button class="btn sm" data-u="' + s.id + '" title="바로 전 초안으로 되돌립니다">이전 글</button>' : ''}<button class="btn sm" data-c="${s.id}">복사</button><button class="btn sm" data-l="${s.id}">${X.locked ? '확정 풀기' : '확정'}</button></div>
       <div class="iwrap">${issuesHtml(X.text, limit)}</div>
       ${items.length && X.text ? '<div class="issues">' + items.map((p, i) => `<span class="tag ${cov[i] ? '' : 'warn'}" title="${esc(p.content)}">수행평가${i + 1} ${cov[i] ? '포함' : '빠짐?'}</span>`).join('') + '</div>' : ''}</div>
     </div></div>`;
@@ -822,10 +822,11 @@ function ySubj(el) {
   el.querySelectorAll('[data-memo]').forEach(x => x.onchange = () => { R(x.dataset.memo).X.memo = x.value; saveDraft(x.dataset.memo); });
   el.querySelectorAll('[data-tx]').forEach(x => bindEditor(x, limit, v => { R(x.dataset.tx).X.text = v; saveDraft(x.dataset.tx); }));
   el.querySelectorAll('[data-c]').forEach(b => b.onclick = () => copy(R(b.dataset.c).X.text));
+  el.querySelectorAll('[data-u]').forEach(b => b.onclick = async () => { const X = R(b.dataset.u).X; const prev = (X.hist || []).find(h => h.text !== X.text); if (!prev) return; pushHist(X, X.text); X.text = prev.text; await saveDraft(b.dataset.u, true); render(); });
   el.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { const X = R(b.dataset.l).X; X.locked = !X.locked; saveDraft(b.dataset.l, true); render(); });
   const gen = async r => {
     const res = await AI.draftSubject(r.s, subj, { items: items.map(p => Object.assign({}, p, { level: r.X.lv[p.id] || '' })), memo: r.X.memo, works: r.works.filter(w => !r.X.offW[w.id]), lessons, units, pfClasses, sents: M.settings.sents || '3~4' });
-    pushHist(r.X, r.X.text); r.X.text = res.text; await saveDraft(r.s.id, true);
+    pushHist(r.X, r.X.text); r.X.text = res.text; r.X.genAt = Date.now(); await saveDraft(r.s.id, true);
   };
   el.querySelectorAll('[data-g]').forEach(b => b.onclick = async () => { busy('AI가 ' + subj + ' 평어를 쓰는 중...', 50); try { await gen(R(b.dataset.g)); } catch (e) { toast(e.message, 6000); } busy(null); render(); });
   $('sb').onclick = async () => {
@@ -835,6 +836,21 @@ function ySubj(el) {
     stopFlag = false; let ok = 0;
     for (let i = 0; i < t.length && !stopFlag; i++) { busy(subj + ' 초안 (' + (i + 1) + '/' + t.length + ')', Math.round(i / t.length * 100), t[i].s.name, true); try { await gen(t[i]); ok++; } catch (e) { toast(e.message, 12000); if (/한도|키가 없/.test(e.message)) break; } }
     busy(null); toast(ok + '명 완료'); render();
+  };
+  $('sr').onclick = async () => {
+    // 한도로 중간에 멈춰도 다시 누르면 아직 안 쓴 학생부터 이어서 씀 (6시간 안)
+    const k = 'tm_redo_' + M.year + '_' + subj + '_' + sem;
+    let since = Number(sessionStorage.getItem(k) || 0);
+    const cont = since && Date.now() - since < 6 * 3600000 && rowsInfo.some(r => !r.X.locked && !(r.X.genAt > since));
+    if (!cont) since = Date.now();
+    const t = rowsInfo.filter(r => !r.X.locked && !(r.X.genAt > since));
+    if (!t.length) { sessionStorage.removeItem(k); return toast('다시 쓸 학생이 없습니다. (확정한 학생은 건너뜁니다)'); }
+    if (!confirm((cont ? '이어서 ' : '') + subj + ' 평어를 ' + t.length + '명 새로 씁니다. 확정한 학생은 건너뛰고, 이전 글은 각 학생의 [되돌리기]로 돌아갈 수 있습니다. 진행할까요?')) return;
+    sessionStorage.setItem(k, String(since));
+    stopFlag = false; let ok = 0;
+    for (let i = 0; i < t.length && !stopFlag; i++) { busy(subj + ' 다시 쓰기 (' + (i + 1) + '/' + t.length + ')', Math.round(i / t.length * 100), t[i].s.name, true); try { await gen(t[i]); ok++; } catch (e) { toast(e.message + ' — [모두 다시 쓰기]를 다시 누르면 남은 학생부터 이어서 씁니다.', 12000); if (/한도|키가 없/.test(e.message)) break; } }
+    if (ok === t.length) sessionStorage.removeItem(k);
+    busy(null); toast(ok + '명 다시 썼습니다.'); render();
   };
   $('paste').onclick = () => $('pasteBox').classList.toggle('hidden');
   $('pasteGo').onclick = () => {
