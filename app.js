@@ -724,7 +724,7 @@ function yHaeng(el) {
     <div class="card"><div class="row"><h3 style="margin:0">${esc(st.name)} · 근거 자료</h3><span class="tag">${ev.filter(e => e.on).length}/${ev.length} 포함</span><span class="sp"></span>
       <button class="btn sm" id="allOn">모두 포함</button><button class="btn sm" id="allOff">모두 빼기</button></div>
       <p class="small muted" style="margin:6px 0">체크한 자료만 AI에 보냅니다(이름은 가림). 회색 표시는 민감할 수 있어 기본으로 빠져 있습니다. ★는 지난 초안에 실제로 쓰인 근거입니다.</p>
-      ${Object.keys(groups).map(k => `<h4>${esc(k)} <span class="muted small">${groups[k].length}</span></h4>` + groups[k].map(e => `<label class="ev ${e.on ? '' : 'off'}"><input type="checkbox" data-ev="${esc(e.id)}" ${e.on ? 'checked' : ''}><span class="d">${esc(e.date || '')}</span><span class="tx">${basis.has(e.id) ? '★ ' : ''}${esc(e.text)}${e.sensitive ? ' <span class="tag gray">민감</span>' : ''}</span></label>`).join('')).join('') || '<div class="empty">모인 자료가 없습니다. 키워드만으로도 초안을 만들 수 있습니다.</div>'}
+      ${Object.keys(groups).map(k => `<h4>${esc(k)} <span class="muted small">${groups[k].length}</span></h4>` + groups[k].map(e => `<label class="ev ${e.on ? '' : 'off'}"><input type="checkbox" data-ev="${esc(e.id)}" ${e.on ? 'checked' : ''}><span class="d">${esc(e.date || '')}</span><span class="tx">${H.caseId === e.id ? '<span class="tag gold" title="AI가 실제 사례로 넣은 기록">실제 사례</span> ' : ''}${basis.has(e.id) ? '★ ' : ''}${esc(e.text)}${e.sensitive ? ' <span class="tag gray">민감</span>' : ''}</span></label>`).join('')).join('') || '<div class="empty">모인 자료가 없습니다. 키워드만으로도 초안을 만들 수 있습니다.</div>'}
     </div>
     <div class="card"><h3>선생님 입력</h3><div class="grid g2">
       <div><label class="f">강점 키워드 (가장 크게 반영)</label><input type="text" id="hk" value="${esc(H.keywords || '')}" placeholder="예: 배려심, 책임감, 끈기, 리더십"></div>
@@ -757,7 +757,7 @@ async function genHaeng(st) {
   const H = D(st.id).haeng = D(st.id).haeng || {}; H.sel = H.sel || {};
   const ev = evidenceList(collect(st)).map(e => Object.assign(e, { on: H.sel[e.id] === undefined ? e.on : H.sel[e.id] }));
   const r = await AI.draftHaeng(st, ev, { keywords: H.keywords, growth: H.growth, memo: H.memo, tone: H.tone });
-  pushHist(H, H.text); H.text = r.text; H.basis = r.basis; pushHist(H, r.text);
+  pushHist(H, H.text); H.text = r.text; H.basis = r.basis; H.caseId = r.caseId || ''; pushHist(H, r.text);
   await saveDraft(st.id, true);
 }
 async function batch(kind, label, fn) {
