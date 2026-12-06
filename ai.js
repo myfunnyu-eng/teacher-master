@@ -70,7 +70,7 @@ async function callAI(prompt, wantJson) {
     if (!r.ok) throw new Error('AI 오류 ' + r.status + ': ' + (await r.text()).slice(0, 200));
     return (await r.json()).choices[0].message.content;
   }
-  const models = (M.settings.models ? String(M.settings.models).split(',').map(s => s.trim()).filter(Boolean) : []).concat(GEMINI_MODELS);
+  const models = Array.from(new Set((M.settings.models ? String(M.settings.models).split(',').map(s => s.trim()).filter(Boolean) : []).concat(M.pf && M.pf.geminiModel ? [M.pf.geminiModel] : [], GEMINI_MODELS)));
   let last = null;
   for (const mdl of models) {
     const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + mdl + ':generateContent', {
@@ -113,6 +113,11 @@ function styleBlock(kind, keys) {
   return (own ? '[선생님 작성 지침]\n' + own + '\n\n' : '') + (s ? '[문체 참고 예시 — 표현을 그대로 베끼지 말고 문체만 참고]\n' + s + '\n\n' : '');
 }
 
+function schoolGuide(k, title) {
+  const g = String(((M.curr || {}).guides || {})[k] || '').trim();
+  return g ? '[' + title + ']\n' + g.slice(0, 1400) + '\n\n' : '';
+}
+
 /* ---------- 체험 모드: 키가 없으면 자료를 이어 붙인 예시 문장 ---------- */
 function demoText(parts, limit) {
   const t = parts.filter(Boolean).map(p => String(p).replace(/[.。]\s*$/, '') + '함.').join(' ').replace(/함함\./g, '함.');
@@ -143,6 +148,7 @@ export async function draftHaeng(st, evidence, opt) {
     opt.tone ? '- 글의 분위기: ' + opt.tone : '',
     '',
     styleBlock('haeng', (opt.keywords || '').split(/[,\s]+/)),
+    schoolGuide('haeng', '학교 행동 발달 상황 평가 계획 — 행동 덕목과 평가 장면을 참고하되, 칭찬 중심 원칙이 우선'),
     '[담임교사 키워드(강점)] ' + (mask(opt.keywords, st) || '없음'),
     '[성장이 필요한 점 — 있을 때만, 발전 가능성과 함께 긍정적으로] ' + (mask(opt.growth, st) || '없음'),
     opt.memo ? '[추가 메모] ' + mask(opt.memo, st) : '',
@@ -169,6 +175,8 @@ export async function draftSubject(st, subj, info) {
     '   이 학생의 수준: ' + (p.level || '미입력') + (p.level && p.lv && p.lv[p.level] ? ' → 기준: ' + p.lv[p.level] : (p.lv && p.lv.중 ? ' (참고 기준: ' + p.lv.중 + ')' : ''))
   ].join('\n')).join('\n');
   const units = Array.from(new Set((info.lessons || []).map(l => l.text))).slice(0, 25).join(', ');
+  const unitTxt = (info.units || []).map(u => '- [' + u.unit + '] ' + u.acts.filter(a => !/배울 내용|마무리|단원 도입|살펴보기$/.test(a)).slice(0, 8).join(', ')).join('\n');
+  const pfTxt = (info.pfClasses || []).map(c => '- ' + (c.date || '') + ' ' + c.title + (c.objective && c.objective !== '미입력' ? ' / 목표: ' + String(c.objective).slice(0, 100) : '') + (c.content && c.content !== '미입력' ? ' / 활동: ' + String(c.content).slice(0, 140) : '')).join('\n');
   const prompt = [
     '당신은 초등학교 담임교사의 "' + (subj === '학교자율' ? '학교자율시간' : subj) + '" 교과 평어(세부능력 및 특기사항) 작성을 돕는 보조자입니다.',
     '선생님은 수업 활동마다 포트폴리오에 활동 평어를 써 두었습니다. 이것들을 모아 이 교과의 최종 평어를 ' + sents + '문장으로 씁니다.',
@@ -177,7 +185,8 @@ export async function draftSubject(st, subj, info) {
     STYLE,
     '- 자료 우선순위: ① 학교 평가계획의 수행평가 ② 포트폴리오 활동 평어 ③ 단원별 주요 활동(수업 기록).',
     items.length ? '- [수행평가] 항목은 하나도 빠짐없이 모두 담습니다. 각 활동이 무엇이었는지(평가 내용) 구체적으로 드러나게 쓰고, 같은 활동의 포트폴리오 활동 평어가 있으면 그 내용으로 학생의 모습을 구체화합니다.' : '- 학교 평가계획이 없으므로 포트폴리오 활동 평어와 단원별 주요 활동을 바탕으로 씁니다.',
-    '- 포트폴리오 활동 평어가 없거나 부족한 활동은 학생의 수준과 기준 문장, 단원 주요 활동을 바탕으로 씁니다.',
+    '- 포트폴리오 활동 평어가 없거나 부족한 활동은 학생의 수준과 기준 문장, ③ 단원별 주요 활동과 포트폴리오 수업 기록을 바탕으로 씁니다.',
+    '- 수행평가가 없거나 적으면 ③에서 ★ 평가 차시와 포트폴리오 수업 중 대표 활동 2~3개를 골라 씁니다.',
     '- 활동이 문장 수보다 많으면 비슷한 활동을 한 문장에 묶어 ' + sents + '문장을 지킵니다. 마지막 문장은 이 교과에서 드러난 학생의 강점이나 태도로 마무리합니다.',
     '- 수준이 "하"여도 "~하려고 노력함", "~할 수 있게 됨"처럼 노력과 성장 중심으로 긍정적으로 씁니다. "상·중·하", "수준", "평가" 같은 낱말과 성취기준 번호는 쓰지 않습니다.',
     '- 공백 포함 ' + limit + '자를 넘기지 않습니다.',
@@ -186,7 +195,9 @@ export async function draftSubject(st, subj, info) {
     items.length ? '[① 이번 학기 수행평가 — 반드시 모두 포함]\n' + plan : '',
     '',
     wk ? '[② 포트폴리오 활동 평어]\n' + wk : '[② 포트폴리오 활동 평어] 없음',
-    units ? '\n[③ 단원별 주요 활동(학급 공통)] ' + units : '',
+    unitTxt ? '\n[③ 단원별 주요 활동 — 학년 교육과정, ★는 평가 차시]\n' + unitTxt : '',
+    pfTxt ? '\n[③ 포트폴리오에 쌓인 수업 기록(학급 공통)]\n' + pfTxt : '',
+    units ? '\n[③ 원다이어리 수업 기록] ' + units : '',
     info.memo ? '\n[교사 메모] ' + mask(info.memo, st) : '',
     '',
     '아래 JSON 형식으로만 답하세요. {"text": "완성된 최종 평어 한 문단"}'
@@ -210,6 +221,7 @@ export async function draftChang(st, info) {
     '- 자율·자치/동아리 글은 공백 포함 ' + L.chang + '자 이내, 진로 글은 ' + L.jinro + '자 이내로 씁니다. 활동이 많으면 중요한 활동을 골라 씁니다.',
     '',
     styleBlock('chang', info.jayul.concat(info.jinro).map(e => e.title.split(/\s/)[0])),
+    schoolGuide('chang', '학교 창의적 체험활동 평가 계획 — 평가 관점 참고'),
     '[자율·자치 / 동아리 활동 (학생이 참여한 행사)]\n' + fmt(info.jayul),
     '',
     '[진로 활동 (학생이 참여한 행사)]\n' + fmt(info.jinro),

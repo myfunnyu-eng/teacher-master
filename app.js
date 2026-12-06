@@ -2,7 +2,7 @@
  * app.js : 화면 (트리 메뉴 · 기초데이터 · 앱별 방 · 연말 종합)
  * ===================================================================== */
 import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store } from './data.js';
-import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered } from './model.js';
+import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate } from './model.js';
 import * as AI from './ai.js';
 
 const CFG = window.TM_CONFIG;
@@ -96,6 +96,7 @@ async function loadYear() {
   M.roster = (y && y.roster) || [];
   M.chang = (y && y.chang) || { events: {}, extra: [] };
   M.plans = (y && y.plans) || [];
+  M.curr = (y && y.curr) || { units: [], chang: [], guides: {} };
   M.album = (y && y.album) || { opts: { works: true, praise: true, roles: true, letter: true, haeng: false, subj: false, chang: false } };
   M.drafts = await store.list('tm/y' + M.year + '/drafts');
   M.banks = await store.list('tm/banks/items');
@@ -148,7 +149,7 @@ function renderSide() {
   <ul class="tree">
     <li><a href="#home"${on('home')}>🏠 한눈에 보기</a></li>
     <li><a href="#base/roster"${on('base')}><span class="num">1</span>기초데이터</a>
-      <ul><li><a href="#base/roster"${on('base', 'roster')}>학생 명부</a></li><li><a href="#base/plan"${on('base', 'plan')}>교과 평가계획</a></li><li><a href="#base/settings"${on('base', 'settings')}>연결 · 설정</a></li><li><a href="#base/bank"${on('base', 'bank')}>문장 은행</a></li></ul></li>
+      <ul><li><a href="#base/roster"${on('base', 'roster')}>학생 명부</a></li><li><a href="#base/plan"${on('base', 'plan')}>교육과정 · 평가계획</a></li><li><a href="#base/settings"${on('base', 'settings')}>연결 · 설정</a></li><li><a href="#base/bank"${on('base', 'bank')}>문장 은행</a></li></ul></li>
     <li><a href="#diary"${on('diary')}><span class="num">2</span>원다이어리${st('diary')}</a></li>
     <li><a href="#praise"${on('praise')}><span class="num">3</span>칭찬밭${st('praise')}</a></li>
     <li><a href="#portfolio"${on('portfolio')}><span class="num">4</span>포트폴리오${st('pf')}</a></li>
@@ -496,6 +497,8 @@ function ySubj(el) {
   const limit = (M.settings.limits || AI.DEFAULT_LIMITS).subj;
   const lessons = (lessonsBySubject()[subj] || []).filter(l => sem === '전체' || semOf(l.date) === sem);
   const items = plansFor(subj, sem);
+  const units = unitsFor(subj, sem);
+  const pfClasses = M.pf ? M.pf.classes.filter(c => (c.subject || '').replace(/\s/g, '').indexOf(subj.replace('학교자율', '자율')) >= 0 && inYear(c.date) && (sem === '전체' || !semOf(c.date) || semOf(c.date) === sem)) : [];
   const sents = M.settings.sents || '3~4';
   const rowsInfo = M.roster.map(s => {
     const d = D(s.id); d.subj = d.subj || {}; const X = d.subj[subj] = d.subj[subj] || {};
@@ -508,7 +511,7 @@ function ySubj(el) {
     <select id="ssem" style="width:100px">${SEMS.map(x => `<option ${x === sem ? 'selected' : ''}>${x}</option>`).join('')}</select>
     <select id="ssent" style="width:120px">${['2~3', '3~4', '4~5'].map(n => `<option value="${n}" ${sents === n ? 'selected' : ''}>${n}문장</option>`).join('')}</select>
     <button class="btn sm" id="paste">수준 붙여넣기</button><button class="btn sm" id="csv">CSV</button><button class="btn sm pri" id="sb">빈 학생 모두 AI 초안</button></div>
-    <p class="small muted" style="margin:8px 0 0">① 포트폴리오 활동 평어: ${withEval}/${rowsInfo.length}명에게 있음 &nbsp;② 평가계획(수행평가): ${items.length}개 ${items.length ? '' : '— <a href="#base/plan">기초데이터 → 교과 평가계획</a>에서 불러오세요'} &nbsp;③ 단원 활동(원다이어리 수업 기록): ${lessons.length}건
+    <p class="small muted" style="margin:8px 0 0">① 포트폴리오 활동 평어: ${withEval}/${rowsInfo.length}명에게 있음 &nbsp;② 평가계획(수행평가): ${items.length}개 ${items.length ? '' : '— <a href="#base/plan">기초데이터 → 교과 평가계획</a>에서 불러오세요'} &nbsp;③ 단원별 주요 활동: 교육과정 ${units.length}단원 · 포트폴리오 수업 ${pfClasses.length}개 · 원다이어리 수업 기록 ${lessons.length}건
     ${(M.banks['subj_' + subj] || {}).text ? ' · 문장 은행 ✓' : ''}</p>
     ${items.length ? `<details style="margin-top:8px"><summary class="small"><b>이번 ${sem} 수행평가 ${items.length}개</b> — 평어에 반드시 들어갑니다</summary>${items.map((p, i) => `<div class="ev"><span class="d">${esc(p.month)}</span><span class="tx"><b>${i + 1}. ${esc(p.content)}</b> <span class="muted small">[${esc(p.unit)}] ${esc(p.type)}</span>${p.lv && p.lv.상 ? '<div class="small muted">상: ' + esc(p.lv.상) + '</div>' : ''}</span></div>`).join('')}</details>` : ''}
     <div id="pasteBox" class="hidden" style="margin-top:10px"><textarea id="pasteTa" placeholder="엑셀에서 [이름 · 수행평가1 수준 · 수행평가2 수준 ...] 순서로 복사해 붙여 넣으세요 (수준: 상/중/하)"></textarea><button class="btn sm pri" id="pasteGo" style="margin-top:6px">적용</button></div></div>
@@ -535,7 +538,7 @@ function ySubj(el) {
   el.querySelectorAll('[data-c]').forEach(b => b.onclick = () => copy(R(b.dataset.c).X.text));
   el.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { const X = R(b.dataset.l).X; X.locked = !X.locked; saveDraft(b.dataset.l, true); render(); });
   const gen = async r => {
-    const res = await AI.draftSubject(r.s, subj, { items: items.map(p => Object.assign({}, p, { level: r.X.lv[p.id] || '' })), memo: r.X.memo, works: r.works.filter(w => !r.X.offW[w.id]), lessons, sents: M.settings.sents || '3~4' });
+    const res = await AI.draftSubject(r.s, subj, { items: items.map(p => Object.assign({}, p, { level: r.X.lv[p.id] || '' })), memo: r.X.memo, works: r.works.filter(w => !r.X.offW[w.id]), lessons, units, pfClasses, sents: M.settings.sents || '3~4' });
     pushHist(r.X, r.X.text); r.X.text = res.text; await saveDraft(r.s.id, true);
   };
   el.querySelectorAll('[data-g]').forEach(b => b.onclick = async () => { busy('AI가 ' + subj + ' 평어를 쓰는 중...', 50); try { await gen(R(b.dataset.g)); } catch (e) { toast(e.message, 6000); } busy(null); render(); });
@@ -559,24 +562,38 @@ function ySubj(el) {
   $('csv').onclick = () => downloadCsv(subj + '_' + sem + '_평어.csv', [['번호', '이름'].concat(items.map((p, i) => '수행평가' + (i + 1))).concat(['평어', '글자수'])].concat(rowsInfo.map(r => [r.s.no, r.s.name].concat(items.map(p => r.X.lv[p.id] || '')).concat([r.X.text || '', AI.measure(r.X.text).chars]))));
 }
 
-/* ---------- 기초데이터: 교과 평가계획 ---------- */
+/* ---------- 기초데이터: 교육과정 · 평가계획 ---------- */
 function vPlan(el) {
-  const subj = route.c && SUBJECTS.includes(route.c) ? route.c : '';
-  const list = (M.plans || []).filter(p => !subj || p.subj === subj);
-  head(el, '교과 평가계획', '해마다 학년 교육과정의 수행평가 계획을 넣어 두면 교과 평어에 반드시 반영됩니다.',
-    `<label class="btn">계획 파일 불러오기 (tsv·txt)<input type="file" id="pf" accept=".tsv,.txt,.csv" class="hidden"></label><button class="btn warn" id="pclr">모두 지우기</button>`);
-  el.insertAdjacentHTML('beforeend', `<div class="note green" style="margin-bottom:14px">2026학년도 계획은 <b>교사마스터앱\\기초자료\\2026_교과평가계획.tsv</b> 파일로 만들어 두었습니다(1·2학기, 상·중·하 평가기준 포함). 위 버튼으로 그 파일을 고르면 됩니다. 엑셀에서 같은 열 이름(학기·교과·단원·영역·성취기준·평가내용·유형·시기·상·중·하)으로 복사해 붙여 넣어도 됩니다.</div>
-  <div class="card"><div class="row" style="margin-bottom:8px"><a class="btn sm ${!subj ? 'pri' : ''}" href="#base/plan">전체 ${M.plans.length}</a>${SUBJECTS.map(x => `<a class="btn sm ${x === subj ? 'pri' : ''}" href="#base/plan/${encodeURIComponent(x)}">${x} ${M.plans.filter(p => p.subj === x).length}</a>`).join('')}</div>
-  <table class="t"><thead><tr><th>학기</th><th>교과</th><th>단원</th><th>평가 내용</th><th>유형</th><th>시기</th><th>평가기준</th></tr></thead><tbody>
-  ${list.map(p => `<tr><td>${esc(p.sem)}</td><td>${esc(p.subj)}</td><td class="small">${esc(p.unit)}</td><td><b>${esc(p.content)}</b><div class="small muted">${esc(p.std)}</div></td><td class="small">${esc(p.type)}</td><td>${esc(p.month)}</td><td class="small">${p.lv.상 ? '✓' : '<span class="tag gold">없음</span>'}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">아직 평가계획이 없습니다.</td></tr>'}</tbody></table>
-  <h4>붙여 넣기</h4><textarea id="pta" placeholder="첫 줄에 열 이름이 있는 표를 붙여 넣으세요"></textarea><button class="btn sm pri" id="pgo" style="margin-top:6px">붙여 넣은 표로 바꾸기</button></div>`);
-  const apply = async text => {
-    try { const ps = parsePlanTsv(text); if (!ps.length) return toast('읽은 항목이 없습니다.', 4000); M.plans = ps; await saveYear({ plans: ps }); toast(ps.length + '개 평가계획을 저장했습니다.'); render(); }
-    catch (e) { toast(e.message, 5000); }
+  const tab = ['units', 'chang', 'guide'].includes(route.c) ? route.c : 'plans';
+  const C = M.curr || { units: [], chang: [], guides: {} };
+  head(el, '교육과정 · 평가계획', '해마다 학년 교육과정과 평가계획을 넣어 두면 교과·창체·행동발달 평어의 기준이 됩니다.',
+    `<label class="btn pri">자료 파일 불러오기<input type="file" id="pf" accept=".json,.tsv,.txt" class="hidden"></label><button class="btn warn" id="pclr">모두 지우기</button>`);
+  el.insertAdjacentHTML('beforeend', `<div class="note green" style="margin-bottom:14px">2026학년도 자료는 <b>교사마스터앱 › 기초자료 › 2026_교육과정자료.json</b> 한 파일로 만들어 두었습니다. 위 버튼으로 이 파일을 고르면 수행평가(상·중·하 기준), 단원별 주요 활동, 창체 운영계획, 창체·행동발달 평가 지침이 한 번에 들어갑니다. 내년에는 그해 교육과정 PDF를 주시면 같은 파일을 만들어 드립니다.</div>
+  <div class="tabs">${[['plans', '수행평가 ' + M.plans.length], ['units', '단원별 주요 활동 ' + C.units.length], ['chang', '창체 운영계획 ' + C.chang.length], ['guide', '창체·행발 평가 지침']].map(t => `<a href="#base/plan/${t[0]}" class="${t[0] === tab ? 'on' : ''}">${t[1]}</a>`).join('')}</div><div id="pv2"></div>`);
+  const box = $('pv2');
+  if (tab === 'plans') box.innerHTML = `<div class="card"><table class="t"><thead><tr><th>학기</th><th>교과</th><th>단원</th><th>평가 내용</th><th>유형</th><th>시기</th><th>기준</th></tr></thead><tbody>
+    ${M.plans.map(p => `<tr><td>${esc(p.sem)}</td><td>${esc(p.subj)}</td><td class="small">${esc(p.unit)}</td><td><b>${esc(p.content)}</b><div class="small muted">${esc(p.std)}</div></td><td class="small">${esc(p.type)}</td><td>${esc(p.month)}</td><td class="small">${p.lv && p.lv.상 ? '✓' : '<span class="tag gold">없음</span>'}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">아직 없습니다.</td></tr>'}</tbody></table></div>`;
+  if (tab === 'units') box.innerHTML = `<div class="card"><p class="small muted" style="margin-top:0">★는 평가 차시입니다. 수행평가만으로 부족할 때 이 활동과 포트폴리오 수업 기록으로 평어를 채웁니다.</p><table class="t"><thead><tr><th>학기</th><th>교과</th><th>단원</th><th>주요 활동</th></tr></thead><tbody>
+    ${C.units.map(u => `<tr><td>${esc(u.sem)}</td><td>${esc(u.subj)}</td><td class="small"><b>${esc(u.unit)}</b><div class="muted">${esc(u.month ? u.month + '월~' : '')}</div></td><td class="small">${u.acts.map(esc).join(' · ')}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">아직 없습니다.</td></tr>'}</tbody></table></div>`;
+  if (tab === 'chang') box.innerHTML = `<div class="card"><p class="small muted" style="margin-top:0">창체 평어의 [① 활동 고르기]에 원다이어리 학교행사와 함께 나옵니다.</p><table class="t"><thead><tr><th>학기</th><th>영역</th><th>지도 내용</th><th>차시</th><th>시기</th></tr></thead><tbody>
+    ${C.chang.map(c => `<tr><td>${esc(c.sem)}</td><td>${esc(c.area)}<div class="small muted">${esc(c.sub)}</div></td><td>${esc(c.content)}</td><td>${esc(c.hours)}</td><td class="small">${esc(c.when)}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">아직 없습니다.</td></tr>'}</tbody></table></div>`;
+  if (tab === 'guide') {
+    box.innerHTML = `<div class="card"><p class="small muted" style="margin-top:0">학교 교육과정의 평가 계획입니다. AI가 평어를 쓸 때 기준으로 함께 읽습니다. 고쳐도 됩니다.</p>
+      <label class="f">창의적 체험활동 평가 계획</label><textarea id="gc" style="min-height:180px">${esc(C.guides.chang || '')}</textarea>
+      <label class="f">행동 발달 상황 평가 계획</label><textarea id="gh" style="min-height:180px">${esc(C.guides.haeng || '')}</textarea>
+      <button class="btn pri" id="gs" style="margin-top:8px">저장</button></div>`;
+    $('gs').onclick = async () => { C.guides = { chang: $('gc').value, haeng: $('gh').value }; M.curr = C; await saveYear({ curr: C }); toast('저장했습니다.'); };
+  }
+  $('pf').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const text = await f.text();
+      if (/\.json$/i.test(f.name)) { const r = parseCurriculum(text); M.plans = r.plans; M.curr = r.curr; await saveYear({ plans: r.plans, curr: r.curr }); toast('수행평가 ' + r.plans.length + ' · 단원 ' + r.curr.units.length + ' · 창체 ' + r.curr.chang.length + '개를 저장했습니다.', 4000); }
+      else { const ps = parsePlanTsv(text); if (!ps.length) return toast('읽은 항목이 없습니다.', 4000); M.plans = ps; await saveYear({ plans: ps }); toast(ps.length + '개 평가계획을 저장했습니다.'); }
+      render();
+    } catch (err) { toast(err.message, 5000); }
   };
-  $('pf').onchange = async e => { const f = e.target.files[0]; if (f) apply(await f.text()); };
-  $('pgo').onclick = () => apply($('pta').value);
-  $('pclr').onclick = async () => { if (!confirm('평가계획을 모두 지울까요?')) return; M.plans = []; await saveYear({ plans: [] }); render(); };
+  $('pclr').onclick = async () => { if (!confirm('교육과정·평가계획 자료를 모두 지울까요?')) return; M.plans = []; M.curr = { units: [], chang: [], guides: {} }; await saveYear({ plans: [], curr: M.curr }); render(); };
 }
 
 /* ---------- 창체 평어 ---------- */
@@ -589,7 +606,16 @@ function guessOn(e) {
 }
 function changEvents() {
   const conf = M.chang.events || {};
-  return schoolEvents().map(e => Object.assign({}, e, { on: conf[e.id] ? conf[e.id].on : guessOn(e), area: conf[e.id] ? conf[e.id].area : guessArea(e), flag: /대회/.test(e.title) }))
+  const diaryEv = schoolEvents();
+  const norm = s => String(s || '').replace(/[\s·\-–()]/g, '');
+  const dup = (c, date) => diaryEv.some(e => (!date || e.date === date) && (norm(e.title).includes(norm(c.content).slice(0, 6)) || norm(c.content).includes(norm(e.title))));
+  const areaOf = a => /진로/.test(a) ? '진로' : /동아리/.test(a) ? '동아리' : '자율·자치';
+  const plan = ((M.curr && M.curr.chang) || []).map((c, i) => ({ c, i, date: currDate(c.when) }))
+    .filter(x => x.c.content && !dup(x.c, x.date))
+    .map(({ c, i, date }) => { const id = 'cp' + i; return { id, plan: true, date, when: c.when || '', title: c.content, category: (c.sub || c.area || '') + (c.hours ? ' ' + c.hours + '시간' : ''),
+      on: conf[id] ? conf[id].on : !/시업식|종업식|방학식|대회/.test(c.content), area: conf[id] ? conf[id].area : areaOf(c.area), flag: /대회/.test(c.content) }; });
+  return diaryEv.map(e => Object.assign({}, e, { on: conf[e.id] ? conf[e.id].on : guessOn(e), area: conf[e.id] ? conf[e.id].area : guessArea(e), flag: /대회/.test(e.title) }))
+    .concat(plan)
     .concat((M.chang.extra || []).map(x => Object.assign({ extra: true }, x)));
 }
 function yChang(el) {
@@ -606,7 +632,7 @@ function yChang(el) {
     const personal = [p && p.assignedRole1 ? '1인1역: ' + [p.assignedRole1, p.assignedRole2].filter(Boolean).join(', ') : '', E.p && E.p.missions.length ? '미션: ' + E.p.missions.map(m => m.text).join(', ') : '', E.works.filter(w => !w.subject || /창체|자율|동아리|진로/.test(w.subject)).map(w => '작품: ' + w.title).join(', ')].filter(Boolean).join('\n');
     box.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">${esc(st.name)} · 참여 활동</h3><span class="tag">${part.filter(e => e.in).length}/${part.length}</span><span class="sp"></span><button class="btn" id="cb">빈 학생 모두 초안</button><button class="btn pri" id="cg" ${C.locked ? 'disabled' : ''}>🤖 AI 초안 만들기</button></div>
       <p class="small muted" style="margin:6px 0">결석한 날의 행사는 원다이어리 출결을 보고 자동으로 뺐습니다. 체크를 바꾸면 이 학생에게만 적용됩니다.</p>
-      ${AREAS.map(a => { const list = part.filter(e => e.area === a); return list.length ? `<h4>${a}</h4>` + list.map(e => `<label class="ev ${e.in ? '' : 'off'}"><input type="checkbox" data-pe="${esc(e.id)}" ${e.in ? 'checked' : ''}><span class="d">${esc(e.date)}</span><span class="tx">${esc(e.title)} ${e.absent ? '<span class="tag warn">결석</span>' : ''}</span></label>`).join('') : ''; }).join('') || '<div class="empty">고른 활동이 없습니다. <a href="#year/chang/events">① 활동 고르기</a>에서 활동을 골라 주세요.</div>'}
+      ${AREAS.map(a => { const list = part.filter(e => e.area === a); return list.length ? `<h4>${a}</h4>` + list.map(e => `<label class="ev ${e.in ? '' : 'off'}"><input type="checkbox" data-pe="${esc(e.id)}" ${e.in ? 'checked' : ''}><span class="d">${esc(e.date || (e.when || '').slice(0, 12))}</span><span class="tx">${esc(e.title)} ${e.absent ? '<span class="tag warn">결석</span>' : ''}</span></label>`).join('') : ''; }).join('') || '<div class="empty">고른 활동이 없습니다. <a href="#year/chang/events">① 활동 고르기</a>에서 활동을 골라 주세요.</div>'}
       <label class="f">교사 메모 (선택)</label><input type="text" id="cm" value="${esc(C.memo || '')}" placeholder="예: 동아리에서 소품 제작을 맡아 꼼꼼하게 완성함">
       ${personal ? '<p class="small muted" style="margin-top:6px">함께 참고할 개인 기록: ' + esc(personal.replace(/\n/g, ' / ')) + '</p>' : ''}</div>
       <div class="card"><div class="row"><h3 style="margin:0">자율·자치 / 동아리</h3>${C.locked ? '<span class="tag">확정</span>' : ''}<span class="sp"></span><button class="btn sm" id="c1">복사</button><button class="btn sm" id="clk">${C.locked ? '확정 풀기' : '확정'}</button></div>${editorHtml('cj', C.jayul, L.chang, C.locked, 130)}
@@ -633,10 +659,10 @@ async function genChang(st, evs) {
 function changEventsView(el) {
   const evs = changEvents();
   el.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">창체로 기록할 활동 <span class="tag">${evs.filter(e => e.on).length}개 선택</span></h3><span class="sp"></span><button class="btn pri" id="evSave">저장</button></div>
-    <p class="small muted" style="margin:6px 0">원다이어리 학교행사(${yearRange().start}~${yearRange().end})에서 가져왔습니다. 활동성 행사는 자동으로 골라 두었으니 확인해 주세요. <b>대회 참여 사실은 기재 금지</b>라 기본으로 빠져 있습니다.</p>
+    <p class="small muted" style="margin:6px 0">원다이어리 학교행사(${yearRange().start}~${yearRange().end})와 <b>교육과정 운영계획의 창체 계획</b>(<span class="tag blue">운영계획</span>, 원다이어리와 겹치는 것은 뺌)에서 가져왔습니다. 활동성 행사는 자동으로 골라 두었으니 확인해 주세요. <b>대회 참여 사실은 기재 금지</b>라 기본으로 빠져 있습니다.</p>
     <table class="t"><thead><tr><th style="width:40px"></th><th style="width:100px">날짜</th><th>활동</th><th style="width:130px">영역</th></tr></thead><tbody>
-    ${evs.map((e, i) => `<tr><td><input type="checkbox" data-on="${i}" ${e.on ? 'checked' : ''}></td><td>${esc(e.date)}</td><td>${esc(e.title)} ${e.category ? '<span class="tag gray">' + esc(e.category) + '</span>' : ''} ${e.flag ? '<span class="tag warn">대회</span>' : ''} ${e.extra ? '<span class="tag blue">직접 추가</span> <button class="btn sm warn" data-rm="' + i + '">삭제</button>' : ''}</td>
-      <td><select data-ar="${i}">${AREAS.map(a => `<option ${e.area === a ? 'selected' : ''}>${a}</option>`).join('')}</select></td></tr>`).join('') || '<tr><td colspan="4" class="empty">원다이어리에 올해 학교행사가 없습니다.</td></tr>'}</tbody></table></div>
+    ${evs.map((e, i) => `<tr><td><input type="checkbox" data-on="${i}" ${e.on ? 'checked' : ''}></td><td>${esc(e.date || (e.when || '').slice(0, 12))}</td><td>${esc(e.title)} ${e.plan ? '<span class="tag blue">운영계획</span>' : ''} ${e.category ? '<span class="tag gray">' + esc(e.category) + '</span>' : ''} ${e.flag ? '<span class="tag warn">대회</span>' : ''} ${e.extra ? '<span class="tag blue">직접 추가</span> <button class="btn sm warn" data-rm="' + i + '">삭제</button>' : ''}</td>
+      <td><select data-ar="${i}">${AREAS.map(a => `<option ${e.area === a ? 'selected' : ''}>${a}</option>`).join('')}</select></td></tr>`).join('') || '<tr><td colspan="4" class="empty">원다이어리 학교행사도, 불러온 교육과정 창체 계획도 없습니다.</td></tr>'}</tbody></table></div>
     <div class="card"><h3>활동 직접 추가</h3><div class="row"><input type="date" id="nd" style="width:160px"><input type="text" id="nt" placeholder="예: 학급 다모임 - 우리 반 약속 정하기" style="flex:1;width:auto"><select id="na" style="width:120px">${AREAS.map(a => '<option>' + a + '</option>').join('')}</select><button class="btn" id="nadd">추가</button></div></div>`;
   const collectConf = () => {
     const conf = {}; const extra = [];

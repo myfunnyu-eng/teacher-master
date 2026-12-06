@@ -3,7 +3,7 @@
  * ===================================================================== */
 export const M = {
   year: 2026, settings: {}, diary: null, praise: null, pf: null,
-  roster: [], drafts: {}, banks: {}, loadedAt: null, errors: {}
+  roster: [], drafts: {}, banks: {}, plans: [], curr: { units: [], chang: [], guides: {} }, loadedAt: null, errors: {}
 };
 
 export const SUBJECTS = ['국어', '도덕', '수학', '사회', '과학', '음악', '미술', '체육', '영어', '학교자율'];
@@ -257,4 +257,21 @@ export function demoData() {
       eval: j === 3 && i < 4 ? '작품 속 인물의 마음을 자신의 경험과 연결하여 깊이 있게 표현함.' : '', date: c[1], title: c[2], subject: c[3], category: '' });
   }));
   M.pf = { classes: cls.map(c => ({ id: c[0], date: c[1], title: c[2], subject: c[3] })), works, categories: [], geminiKey: '' };
+}
+
+/* 교육과정 자료 묶음(JSON): 평가계획 + 단원별 주요 활동 + 창체 운영계획 + 창체·행발 평가 지침 */
+export function parseCurriculum(text) {
+  const j = JSON.parse(text);
+  if (j.app !== 'teacher-master-curriculum') throw new Error('교육과정 자료 파일이 아닙니다.');
+  return { plans: j.plansTsv ? parsePlanTsv(j.plansTsv) : (j.plans || []), curr: { units: j.units || [], chang: j.chang || [], guides: j.guides || {} } };
+}
+export function unitsFor(subj, sem) {
+  return ((M.curr && M.curr.units) || []).filter(u => u.subj === subj && (!sem || sem === '전체' || u.sem === sem));
+}
+/** 교육과정 창체 계획의 '7.14.(화)' 같은 시기를 학년도 날짜로 */
+export function currDate(when) {
+  const m = String(when || '').match(/(\d{1,2})\.\s*(\d{1,2})\./);
+  if (!m) return '';
+  const mo = Number(m[1]), y = mo < 3 ? M.year + 1 : M.year;
+  return y + '-' + String(mo).padStart(2, '0') + '-' + String(m[2]).padStart(2, '0');
 }

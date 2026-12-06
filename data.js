@@ -114,7 +114,7 @@ export async function loadPortfolio() {
       compliments: s.compliments || [], eval: evalMap.get(d.id) || '', date: c.date || '', title: c.title || '', subject: c.subject || '', category: c.category || '' };
   });
   const settings = set && set.exists() ? set.data() : {};
-  return { classes, works, categories: settings.categories || [], geminiKey: settings.geminiApiKey || '' };
+  return { classes, works, categories: settings.categories || [], geminiKey: settings.geminiApiKey || '', geminiModel: settings.geminiModel || '' };
 }
 
 const photoCache = new Map();
