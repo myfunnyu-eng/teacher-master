@@ -286,8 +286,37 @@ export function collect(st) {
   }
   E.daily = [];
   Object.keys(M.daily || {}).sort().forEach(d => ((M.daily[d] || {}).items || []).forEach(it => { if (it.sid === st.id && it.on !== false && inYear(d)) E.daily.push(Object.assign({ date: d }, it)); }));
+  E.counsel = counselItems(((M.drafts || {})[st.id] || {}).counsel);
   if (M.pf) E.works = M.pf.works.filter(w => m(w.name) && inYear(w.date || (w.createdAt && new Date(w.createdAt).toISOString()))).sort((a, b) => str(a.date).localeCompare(str(b.date)));
   return E;
+}
+
+/** 상담 기록 나누기: 붙여 넣은 글을 학생별로. 줄 앞쪽(번호·기호 뒤)에 학생 이름이 나오면 그 학생 부분이 시작됨 */
+export function splitCounsel(text) {
+  const names = [];
+  M.roster.forEach(s => [s.name].concat(s.aliases || []).forEach(n => { n = str(n).trim(); if (n.length >= 2) names.push({ n, s }); if (n.length === 3 && n === s.name) names.push({ n: n.slice(1), s, given: true }); }));
+  names.sort((a, b) => b.n.length - a.n.length);
+  const out = {}, skipped = [];
+  let cur = null;
+  str(text).replace(/\r/g, '').split('\n').forEach(raw => {
+    const line = raw.replace(/\s+/g, ' ').trim(); if (!line) return;
+    const head = line.replace(/^[\s\-•·*▶►■□○●◆◇※>#]*(\(?\d{1,2}[.)번]?\)?\s*)?/, '');
+    let hit = null, rest = '';
+    for (const x of names) {
+      if (!head.startsWith(x.n)) continue;
+      const after = head.slice(x.n.length);
+      if (x.given ? /^(이|이는|이가|이의)?([^가-힣]|$)/.test(after) : /^([^가-힣]|$|\s|학생|\()/.test(after) || /^(이|은|는|이는|이가)[\s:,]/.test(after)) { hit = x.s; rest = after.replace(/^(학생|이는|이가|이의|이|은|는)?[\s:：|,.)\]-]*/, '').replace(/^\(?[^)]{0,6}\)\s*/, m => /\d|남|여/.test(m) ? '' : m).trim(); break; }
+    }
+    if (hit) { cur = hit; out[cur.id] = out[cur.id] || []; if (rest) out[cur.id].push(rest); return; }
+    if (cur) out[cur.id].push(line); else skipped.push(line);
+  });
+  return { by: out, skipped };
+}
+const COUNSEL_SENSITIVE = /가정|가족|부모|엄마|아빠|어머니|아버지|할머니|할아버지|이혼|별거|재혼|형편|경제|병원|치료|진단|약을|복용|ADHD|adhd|우울|불안|상담센터|wee|Wee|위클래스|학폭|폭력|따돌림|괴롭|싸움|다툼|갈등|욕설|거짓말|도벽|훔|자해|신고|민원|성적이 낮|부진|기초학력/;
+/** 상담 기록 한 학생 글 → 근거 항목(한 줄 = 한 항목) */
+export function counselItems(c) {
+  if (!c || !str(c.text).trim()) return [];
+  return str(c.text).split(/\n+/).map(l => l.replace(/^[\s\-•·*▶►■□○●◆◇※>]+/, '').trim()).filter(l => l.length >= 4).map((l, i) => ({ id: 'c:' + i, kind: '상담 기록', date: c.label || '', text: l, on: !COUNSEL_SENSITIVE.test(l), w: 2, sensitive: COUNSEL_SENSITIVE.test(l) }));
 }
 
 /** 행동발달 평어 근거 목록 (id, 종류, 날짜, 내용, 기본 포함 여부) */
@@ -309,6 +338,7 @@ export function evidenceList(E) {
     E.p.red.forEach(a => L.push({ id: a.id, kind: '지도 기록', date: a.date, text: a.text, on: false, w: 1, sensitive: true }));
   }
   (E.daily || []).forEach(d => L.push({ id: 'd:' + d.id, kind: d.kind === '지도' ? '지도 기록' : '하루 기록', date: d.date, text: (d.kind === '관찰' ? '' : '[' + d.kind + '] ') + (d.sit ? d.sit + ': ' : '') + d.text, on: d.kind !== '지도', w: d.kind === '칭찬' ? 2 : 1, sensitive: d.kind === '지도' }));
+  (E.counsel || []).forEach(c => L.push(c));
   E.uni.forEach(u => L.push({ id: u.id, kind: '체크리스트', date: u.date, text: u.text, on: true, w: 1 }));
   E.works.forEach(w => {
     const c = w.compliments.length ? ' / 친구 칭찬 ' + w.compliments.length + '개' : '';

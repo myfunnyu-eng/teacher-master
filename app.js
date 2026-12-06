@@ -2,7 +2,7 @@
  * app.js : 화면 (트리 메뉴 · 기초데이터 · 앱별 방 · 연말 종합)
  * ===================================================================== */
 import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store } from './data.js';
-import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder, parseGradeSheets, xlCovered } from './model.js';
+import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder, parseGradeSheets, xlCovered, splitCounsel } from './model.js';
 import * as AI from './ai.js';
 import * as DY from './daily.js';
 
@@ -182,7 +182,7 @@ function renderSide() {
   <ul class="tree">
     <li><a href="#home"${on('home')}>🏠 한눈에 보기</a></li>
     <li><a href="#base/roster"${on('base')}><span class="num">1</span>기초데이터</a>
-      <ul><li><a href="#base/roster"${on('base', 'roster')}>학생 명부</a></li><li><a href="#base/plan"${on('base', 'plan')}>교육과정 · 평가계획</a></li><li><a href="#base/settings"${on('base', 'settings')}>연결 · 설정</a></li><li><a href="#base/bank"${on('base', 'bank')}>문장 은행</a></li></ul></li>
+      <ul><li><a href="#base/roster"${on('base', 'roster')}>학생 명부</a></li><li><a href="#base/plan"${on('base', 'plan')}>교육과정 · 평가계획</a></li><li><a href="#base/counsel"${on('base', 'counsel')}>상담 기록</a></li><li><a href="#base/settings"${on('base', 'settings')}>연결 · 설정</a></li><li><a href="#base/bank"${on('base', 'bank')}>문장 은행</a></li></ul></li>
     <li><a href="#diary"${on('diary')}><span class="num">2</span>원다이어리${st('diary')}</a></li>
     <li><a href="#praise"${on('praise')}><span class="num">3</span>칭찬밭${st('praise')}</a></li>
     <li><a href="#portfolio"${on('portfolio')}><span class="num">4</span>포트폴리오${st('pf')}</a></li>
@@ -248,6 +248,7 @@ function vBase(el) {
   if (route.b === 'settings') return vSettings(el);
   if (route.b === 'bank') return vBank(el);
   if (route.b === 'plan') return vPlan(el);
+  if (route.b === 'counsel') return vCounsel(el);
   head(el, '학생 명부', '세 앱의 자료를 이어 주는 기준입니다. 이름이 다르게 적힌 경우 "다른 이름"에 넣어 주세요.',
     `<button class="btn" id="tidy">명부 정리하기</button><button class="btn" id="rebuild">원다이어리 명부로 다시 만들기</button><button class="btn" id="addSt">학생 추가</button><button class="btn pri" id="saveR">저장</button>`);
   const rows = M.roster.map((s, i) => `<tr><td style="width:70px"><input type="number" value="${s.no}" data-i="${i}" data-f="no"></td>
@@ -287,6 +288,65 @@ function vBase(el) {
     fresh.forEach(f => { const o = old.find(x => nameKey(x.name) === nameKey(f.name)); if (o) { f.id = o.id; f.aliases = o.aliases || []; } });
     M.roster = fresh; saveRoster(); render();
   };
+}
+/* 상담 기록: 붙여 넣은 상담 메모를 학생별로 나눠 각 학생 초안 문서(counsel)에 저장 → 행동발달 근거 */
+let counselPreview = null;
+async function pdfText(f) {
+  const P = await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs');
+  P.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+  const doc = await P.getDocument({ data: await f.arrayBuffer() }).promise;
+  let out = '';
+  for (let i = 1; i <= doc.numPages; i++) {
+    const c = await (await doc.getPage(i)).getTextContent();
+    out += c.items.map(it => it.str + (it.hasEOL ? '\n' : '')).join('') + '\n';
+  }
+  return out;
+}
+function vCounsel(el) {
+  head(el, '상담 기록', '상담 준비 메모를 붙여 넣으면 학생별로 나눠 행동발달 평어의 근거로 씁니다.');
+  if (!M.roster.length) { el.insertAdjacentHTML('beforeend', '<div class="card empty">학생 명부를 먼저 만들어 주세요.</div>'); return; }
+  const saved = M.roster.filter(s => ((M.drafts[s.id] || {}).counsel || {}).text).length;
+  const lastLabel = (M.roster.map(s => (M.drafts[s.id] || {}).counsel).find(c => c && c.label) || {}).label || '2학기 상담';
+  el.insertAdjacentHTML('beforeend', `<div class="card"><h3>1. 상담 메모 넣기 <span class="tag">${saved}명 저장됨</span></h3>
+    <p class="small muted">구글 문서라면 문서에서 <b>Ctrl+A → Ctrl+C</b> 한 뒤 아래 칸에 붙여 넣으세요. txt·pdf 파일도 됩니다. 학생 이름(또는 번호 + 이름)으로 시작하는 줄부터 다음 학생 이름이 나올 때까지를 그 학생 기록으로 봅니다.
+    붙여 넣은 원문은 저장하지 않고, 학생별로 나눈 내용만 선생님 계정에 저장합니다. AI에는 이름을 가려 보냅니다.</p>
+    <div class="row" style="margin-bottom:6px"><label class="f" style="margin:0">이름표</label><input type="text" id="cLabel" value="${esc(lastLabel)}" style="width:180px"><span class="sp"></span>
+      <label class="btn sm">파일에서 (txt·pdf)<input type="file" id="cFile" accept=".txt,.md,.pdf" class="hidden"></label></div>
+    <textarea id="cTxt" style="min-height:160px" placeholder="예)&#10;1. 홍길동&#10;- 수학 시간에 끝까지 풀려고 노력함&#10;- 2학기 목표: 책 20권 읽기&#10;2. 김철수 ..."></textarea>
+    <div class="row" style="margin-top:8px"><span class="sp"></span><button class="btn pri" id="cSplit">학생별로 나누기</button></div></div><div id="cPrev"></div>`);
+  const show = () => {
+    const P = counselPreview, box = $('cPrev');
+    const val = s => P ? (P.by[s.id] || []).join('\n') : ((M.drafts[s.id] || {}).counsel || {}).text || '';
+    const miss = P ? M.roster.filter(s => !(P.by[s.id] || []).length) : [];
+    box.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">2. ${P ? '나눈 결과 확인' : '저장된 상담 기록'}</h3><span class="sp"></span>${P ? '<button class="btn sm" id="cCancel">취소</button>' : ''}<button class="btn pri" id="cSave">저장</button></div>
+      ${P ? `<p class="small muted">잘못 나뉜 줄은 칸 안에서 고치거나 옮겨 주세요. ${miss.length ? '<span class="tag gold">기록을 못 찾은 학생 ' + miss.length + '명</span> ' + miss.map(s => esc(s.name)).join(', ') : '<span class="tag">모든 학생 기록을 찾았습니다</span>'}</p>` : '<p class="small muted">한 줄이 근거 하나가 됩니다. 가정·건강·갈등 같은 낱말이 든 줄은 행동발달 화면에서 기본으로 빠져 있습니다(민감).</p>'}
+      ${P && P.skipped.length ? `<details style="margin-bottom:8px"><summary class="small muted">어느 학생인지 몰라 뺀 줄 ${P.skipped.length}개</summary><div class="small muted" style="white-space:pre-wrap">${esc(P.skipped.join('\n'))}</div></details>` : ''}
+      <div class="grid g2">${M.roster.map(s => `<div><label class="f">${s.no}. ${esc(s.name)} <span class="muted small">${val(s) ? val(s).split('\n').filter(Boolean).length + '줄' : ''}</span></label><textarea data-c="${s.id}" style="min-height:80px">${esc(val(s))}</textarea></div>`).join('')}</div></div>`;
+    if ($('cCancel')) $('cCancel').onclick = () => { counselPreview = null; show(); };
+    $('cSave').onclick = async () => {
+      if (P && !confirm('나눈 상담 기록을 저장합니다. 이 화면의 칸이 빈 학생은 저장된 상담 기록이 지워집니다. 진행할까요?')) return;
+      const label = $('cLabel').value.trim() || '상담';
+      busy('상담 기록 저장 중...', 50);
+      await Promise.all(M.roster.map(s => {
+        const t = box.querySelector(`[data-c="${s.id}"]`).value.trim(), d = D(s.id), old = d.counsel || {};
+        if (t === (old.text || '') && label === (old.label || label)) return null;
+        d.counsel = t ? { text: t, label, at: Date.now() } : null;
+        return saveDraft(s.id, true);
+      }));
+      busy(null); counselPreview = null; toast('상담 기록을 저장했습니다. 행동발달 평어 근거에 "상담 기록"으로 나옵니다.', 4000); render();
+    };
+  };
+  $('cFile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try { busy('파일 읽는 중...', 50); $('cTxt').value = /\.pdf$/i.test(f.name) ? await pdfText(f) : await f.text(); } catch (er) { toast('파일을 읽지 못했습니다: ' + er.message, 5000); }
+    busy(null);
+  };
+  $('cSplit').onclick = () => {
+    const t = $('cTxt').value; if (!t.trim()) return toast('상담 메모를 붙여 넣어 주세요.');
+    counselPreview = splitCounsel(t); $('cTxt').value = ''; show();
+    toast(Object.keys(counselPreview.by).length + '명의 기록을 찾았습니다. 확인 후 [저장]을 눌러 주세요.', 4000);
+  };
+  show();
 }
 function linkInfo(s) {
   const out = [];
@@ -723,7 +783,7 @@ function yHaeng(el) {
     box.innerHTML = `
     <div class="card"><div class="row"><h3 style="margin:0">${esc(st.name)} · 근거 자료</h3><span class="tag">${ev.filter(e => e.on).length}/${ev.length} 포함</span><span class="sp"></span>
       <button class="btn sm" id="allOn">모두 포함</button><button class="btn sm" id="allOff">모두 빼기</button></div>
-      <p class="small muted" style="margin:6px 0">체크한 자료만 AI에 보냅니다(이름은 가림). 회색 표시는 민감할 수 있어 기본으로 빠져 있습니다. ★는 지난 초안에 실제로 쓰인 근거입니다.</p>
+      <p class="small muted" style="margin:6px 0">체크한 자료만 AI에 보냅니다(이름은 가림). 회색 표시는 민감할 수 있어 기본으로 빠져 있습니다. ★는 지난 초안에 실제로 쓰인 근거입니다. 상담 메모는 <a href="#base/counsel">기초데이터 → 상담 기록</a>에서 넣고 고칩니다.</p>
       ${Object.keys(groups).map(k => `<h4>${esc(k)} <span class="muted small">${groups[k].length}</span></h4>` + groups[k].map(e => `<label class="ev ${e.on ? '' : 'off'}"><input type="checkbox" data-ev="${esc(e.id)}" ${e.on ? 'checked' : ''}><span class="d">${esc(e.date || '')}</span><span class="tx">${H.caseId === e.id ? '<span class="tag gold" title="AI가 실제 사례로 넣은 기록">실제 사례</span> ' : ''}${basis.has(e.id) ? '★ ' : ''}${esc(e.text)}${e.sensitive ? ' <span class="tag gray">민감</span>' : ''}</span></label>`).join('')).join('') || '<div class="empty">모인 자료가 없습니다. 키워드만으로도 초안을 만들 수 있습니다.</div>'}
     </div>
     <div class="card"><h3>선생님 입력</h3><div class="grid g2">
