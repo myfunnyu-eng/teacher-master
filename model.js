@@ -67,7 +67,8 @@ export function ymd(v) {
 }
 export function yearRange() {
   const y = M.year;
-  return { start: M.settings.start || (y + '-03-01'), end: M.settings.end || ((y + 1) + '-02-28') };
+  const own = !M.homeYear || M.homeYear === y; // 지난 학년도를 볼 때는 설정의 시작·끝 날짜를 쓰지 않음
+  return { start: (own && M.settings.start) || (y + '-03-01'), end: (own && M.settings.end) || ((y + 1) + '-02-28') };
 }
 export function inYear(d) {
   const v = ymd(d); if (!v) return true;
@@ -161,6 +162,23 @@ export function schoolEvents() {
 /** 날짜별 수업 내용: 원다이어리 주간/일일기록 + 알림장의 "#오늘은..." 부분 (과목 이름은 교과 이름으로 맞춤) */
 const SUBJ_ALIAS = { 자율: '학교자율', 학교자율시간: '학교자율', 학자: '학교자율' };
 function subjName(n) { const k = String(n || '').replace(/[\s\d교시.()]/g, ''); return SUBJ_ALIAS[k] || k; }
+/** 행사 날(과 전날) 알림장에서 그 행사 이야기가 나오는 줄 (개별 학생 안내 칸은 쓰지 않음) */
+const GENERIC = /^(행사|교육|활동|운영|실시|학교|학년|학급|전교생|체험|의날|날|주간|안내|참여|프로그램)$/;
+export function noticeFor(e) {
+  if (!e || !/^\d{4}-\d{2}-\d{2}$/.test(String(e.date || ''))) return [];
+  const kws = String(e.title || '').replace(/[()\[\]·,:\-–]/g, ' ').split(/\s+/).map(w => w.replace(/(의|을|를|과|와|및)$/, '')).filter(w => w.length >= 2 && !GENERIC.test(w));
+  if (!kws.length) return [];
+  const prev = (() => { const [y, m, dd] = e.date.split('-').map(Number), d = new Date(y, m - 1, dd - 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
+  const out = [];
+  sheet('알림장_DB').slice(1).forEach(r => {
+    const d = ymd(r[0]); if (d !== e.date && d !== prev) return;
+    [r[5], r[7], r[8]].forEach(c => str(c).split(/\r?\n/).forEach(l => {
+      l = l.replace(/^[#\-•·*\d.)\s]+/, '').trim();
+      if (l.length >= 6 && kws.some(k => l.indexOf(k) >= 0) && !out.includes(l)) out.push(l);
+    }));
+  });
+  return out.slice(0, 4);
+}
 export function lessonsBySubject() {
   const out = {}, seen = new Set();
   const add = (date, subj, text) => {
@@ -323,6 +341,7 @@ export function counselItems(c) {
 export function evidenceList(E) {
   const L = [];
   if (E.aiOld) E.aiOld.ops.forEach(o => L.push({ id: o.id, kind: '교사 의견', text: o.label + ': ' + o.text, on: true, w: 3 }));
+  if (E.aiOld && E.aiOld.text) L.push({ id: 'aiold', kind: '원다이어리 평어 초안', text: E.aiOld.text, on: true, w: 3 });
   E.obs.forEach(o => L.push({ id: o.id, kind: o.group ? '관찰(모둠)' : '관찰일지', date: o.date, text: o.text, on: true, w: 2 }));
   if (E.p) {
     E.p.angel.forEach(a => L.push({ id: a.id, kind: '칭찬', date: a.date, text: a.text, on: true, w: 1 }));
@@ -367,6 +386,10 @@ export function demoData() {
     '학교행사': events.map((e, i) => [d(e[0], e[1]), e[2], '', '', e[3], '웹앱등록', 'ev' + i, 'O']),
     'AI평가_DB': [['학생명', '의견1', '의견2', '의견3', '의견4', '의견5', '의견6', '의견7', '의견8', '의견9', '의견10', '평어', '수정일']],
     '주간/일일기록_DB': [['날짜', '교시', '과목', '내용', 'ID']],
+    '알림장_DB': [['Date', '숙제1', '숙제2', '숙제3', '준비물', '안내', '해당학생안내', '기타안내', '최종알림장'],
+      [d(6, 4), '', '', '', '재활용품', '내일은 환경의 날 캠페인이 있어요. 모둠별로 캠페인 구호를 정해 오세요.', '', '', ''],
+      [d(6, 5), '', '', '', '', '', '', '', '# 오늘은\n- 창체: 환경의 날 캠페인 - 모둠별 구호 피켓을 만들어 복도에서 분리배출을 홍보함\n- 환경의 날 다짐: 일회용품 줄이기 약속을 쓰고 교실 게시판에 붙임'],
+      [d(11, 13), '', '', '', '', '내일 진로 꿈 발표회가 있어요. 내 꿈을 소개하는 그림 카드를 완성해 오세요.', '', '', '']],
     '설정_DB': [['키', '값', '수정일'], ['hk_ai_headers', JSON.stringify(['학습 태도', '교우 관계', '성장한 점']), '']],
     '범용기록_DB': [['날짜', '구분', '체크리스트', '', '학생명', '체크']]
   };

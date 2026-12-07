@@ -2,6 +2,7 @@
  * ai.js : AI 초안 작성 (학생 이름은 보내지 않음), 기재요령 점검, 글자 수
  * ===================================================================== */
 import { M, nameKey } from './model.js';
+import { bankLines } from './subjsrc.js';
 
 export const DEFAULT_FORBIDDEN = [
   '대회', '수상', '상장', '입상', '인증\\s*(?:시험|제|평가)', '자격증', '공인', '토익', '토플', '텝스', '어학\\s*연수', '해외', '유학', '학원', '과외', '사교육',
@@ -125,14 +126,14 @@ function parseJson(s) {
 const clean = t => String(t || '').replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').replace(/^["'“”\s]+|["'“”\s]+$/g, '').trim();
 
 const STYLE = [
-  '- 대한민국 초등학교 학교생활기록부 문체로 씁니다. 문장 끝은 "~함.", "~임.", "~보임.", "~기대됨." 등 명사형 종결로 맺습니다.',
+  '- 대한민국 초등학교 학교생활기록부 문체로 씁니다. 문장 끝은 "~함.", "~임." 같은 명사형 종결로 맺습니다.',
   '- 학생 이름이나 "이 학생", "학생은" 같은 주어를 쓰지 않고 생략합니다.',
   '- 한 문단으로 쓰고 줄바꿈·번호·글머리표·따옴표·영문을 쓰지 않습니다.',
   '- 자료에 없는 사실, 수치, 상황을 지어내지 않습니다.',
   '- 다음은 기재 금지: 대회·수상·인증시험·자격증·어학연수·해외활동·사교육·특정 대학/기관/상호명·부모의 직업이나 사회경제적 지위 암시, 결석 사유나 질병 등 민감 정보.'
 ].join('\n');
 function bankSample(kind, keys, n) {
-  const lines = String((M.banks[kind] || {}).text || '').split('\n').map(s => s.split('\t').pop().trim()).filter(s => s.length > 15);
+  const lines = bankLines(kind).map(x => x.s);
   if (!lines.length) return '';
   const ks = (keys || []).filter(Boolean);
   const scored = lines.map(l => ({ l, s: ks.reduce((a, k) => a + (l.indexOf(k) >= 0 ? 1 : 0), 0) + Math.random() * 0.5 }));
@@ -170,7 +171,9 @@ export async function draftHaeng(st, evidence, opt) {
     '',
     '[작성 원칙]',
     STYLE,
-    '- 우선순위: 담임교사 키워드·의견 > 관찰일지·상담 기록 > 칭찬·역할·미션 등 누적 기록 > 작품 기록.',
+    '- 우선순위: 담임교사 키워드·교사 의견·원다이어리 평어 초안 > 관찰일지·칭찬(칭찬밭)·상담 기록 > 하루 기록·역할·미션 등 누적 기록 > 작품 기록.',
+    '- [고르고 잇기] 기록을 새로 지어 두루뭉술하게 바꾸지 말고, 분량에 맞게 여러 영역(학습 태도, 교우 관계, 생활·역할, 인성, 1년 동안의 성장)에서 고루 골라 기록의 구체적인 내용을 살린 채 문장과 문장이 자연스럽게 이어지도록 다듬습니다. 한 영역의 기록만으로 채우지 않습니다.',
+    '- "원다이어리 평어 초안"은 선생님이 그때그때 써 둔 글이라 빠진 영역이 있을 수 있습니다. 그 내용은 살리고, 빠진 영역은 다른 기록으로 채웁니다.',
     '- [상담 기록] 담임교사가 학생 상담을 준비하며 적은 메모입니다. 학생의 노력, 달라진 모습, 장점, 스스로 정한 목표와 그 실천만 골라 씁니다. 가정 사정·가족·건강·교우 갈등·부모님 말씀·학업 부진은 글에 드러내지 않습니다. 메모의 짧은 표현은 그대로 옮기지 말고 생활기록부 문장으로 바꿉니다. 상담에서 확인된 성장 모습은 1년의 변화("~하던 모습에서 ~하게 됨")를 보여 주는 근거로 쓰면 좋습니다.',
     '- 구체적인 행동 사례를 근거로 특성을 서술하고(예: 어떤 상황에서 어떻게 행동함), 막연한 칭찬만 나열하지 않습니다.',
     '- [실제 사례 한 가지] 1년 기록 가운데 그 학생만의 구체적인 장면(언제·어떤 상황에서·무엇을 했는지)이 담긴 칭찬할 만한 기록이 있으면, 가장 그 학생다운 것 하나를 골라 실제 있었던 일로 한 문장에 넣습니다. 예: "체육 시간에 넘어진 친구를 먼저 일으켜 보건실까지 데려다주는 등 ~함." 이렇게 하면 글이 그 학생의 진짜 모습으로 읽힙니다.',
@@ -202,56 +205,45 @@ export async function draftHaeng(st, evidence, opt) {
 export async function draftSubject(st, subj, info) {
   const TR = info.transfer, prevTxt = TR && TR.prev ? String(TR.prev).trim() : '';
   const limit = Math.max(120, (M.settings.limits || DEFAULT_LIMITS).subj - (prevTxt ? prevTxt.length + 1 : 0));
-  const items = info.items || [], works = info.works || [], xl = info.xl || [], sents = prevTxt ? '1~2' : (info.sents || '3~4');
-  if (useDemo()) return { text: demoText([info.memo, ...items.map(p => p.content.replace(/하기$/, '') + (p.level === '하' ? '하는 방법을 익' : '하는 활동을 수행')), ...works.filter(w => w.eval).map(w => w.eval.replace(/[.]\s*$/, '').replace(/함$/, '')), ...xl.map(i => i.text.replace(/[.]\s*$/, '').replace(/함$/, ''))], Math.min(limit, 400)) };
-  const wk = works.map(w => '- ' + (w.date || '') + ' [' + w.title + '] ' + (w.eval ? '활동 평어: ' + mask(w.eval, st) : '(활동 평어 없음)') + (w.comment ? ' / 학생 소감: ' + mask(w.comment.slice(0, 150), st) : '')).join('\n');
-  const xlFull = xl.filter(i => i.text), xlBlank = xl.filter(i => !i.text);
-  const xlTxt = xlFull.map(i => '- [' + i.label + '] ' + (i.score ? '(점수 ' + i.score + ') ' : '') + mask(i.text, st)).join('\n');
-  const mustN = items.length + xl.length;
-  const plan = items.map((p, i) => [
-    (i + 1) + ') ' + (p.month ? p.month + ' ' : '') + '[' + p.unit + '] ' + p.content + (p.type ? ' (' + p.type + ')' : ''),
-    '   성취기준: ' + p.std,
-    '   이 학생의 수준: ' + (p.level || '미입력') + (p.level && p.lv && p.lv[p.level] ? ' → 기준: ' + p.lv[p.level] : (p.lv && p.lv.중 ? ' (참고 기준: ' + p.lv.중 + ')' : ''))
-  ].join('\n')).join('\n');
-  const units = Array.from(new Set((info.lessons || []).map(l => l.text))).slice(0, 25).join(', ');
-  const unitTxt = (info.units || []).map(u => '- [' + u.unit + '] ' + u.acts.filter(a => !/배울 내용|마무리|단원 도입|살펴보기$/.test(a)).slice(0, 8).join(', ')).join('\n');
-  const pfTxt = (info.pfClasses || []).map(c => '- ' + (c.date || '') + ' ' + c.title + (c.objective && c.objective !== '미입력' ? ' / 목표: ' + String(c.objective).slice(0, 100) : '') + (c.content && c.content !== '미입력' ? ' / 활동: ' + String(c.content).slice(0, 140) : '')).join('\n');
+  const picked = info.picked || [], sents = prevTxt ? '1~2' : (info.sents || '4~5');
+  if (!picked.length) throw new Error('고른 단원이 없습니다. 단원을 하나 이상 체크해 주세요.');
+  if (useDemo()) return { text: demoText(picked.map(u => (u.pf[0] || u.xl[0] || {}).text || u.bank[0] || ((u.acts[0] || u.unit) + ' 활동을 수행')).map(t => String(t).replace(/[.]\s*$/, '').replace(/함$/, '')), Math.min(limit, 420)) };
+  const subjName = subj === '학교자율' ? '학교자율시간' : subj;
+  const block = picked.map((u, i) => {
+    const L = [(i + 1) + ') [' + u.unit + ']' + (u.tier === 1 ? ' — 1순위: 선생님이 쓴 이 학생의 평어 있음' : u.tier === 2 ? ' — 2순위: 출판사·예시 평어로' : ' — 3순위: 교육과정 활동으로')];
+    u.plans.forEach(p => L.push('   수행평가: ' + p.content + (p.type ? ' (' + p.type + ')' : '') + ' / 이 학생 수준: ' + (p.level || '미입력') + (p.crit ? ' → ' + p.crit : '')));
+    u.pf.forEach(w => L.push('   선생님 평어(포트폴리오 ' + (w.title || '') + '): ' + mask(w.text, st)));
+    u.xl.forEach(x => L.push('   선생님 평어(' + x.label + '): ' + mask(x.text, st)));
+    if (u.tier > 1 && u.bank.length) L.push('   예시 평어: ' + u.bank.slice(0, 3).join(' / '));
+    if (u.tier > 1 || !u.plans.length) L.push('   단원 주요 활동: ' + (u.acts.slice(0, 8).join(', ') || u.unit));
+    return L.join('\n');
+  }).join('\n');
   const prompt = [
-    '당신은 초등학교 담임교사의 "' + (subj === '학교자율' ? '학교자율시간' : subj) + '" 교과 평어(세부능력 및 특기사항) 작성을 돕는 보조자입니다.',
-    '선생님은 수업 활동마다 포트폴리오에 활동 평어를 써 두었습니다. 이것들을 모아 이 교과의 최종 평어를 ' + sents + '문장으로 씁니다.',
+    '당신은 초등학교 담임교사의 "' + subjName + '" 교과 평어(세부능력 및 특기사항) 작성을 돕는 보조자입니다.',
+    '아래 [고른 단원]마다 한 문장씩 써서, 단원 순서대로 자연스럽게 이어진 한 문단을 만듭니다.',
     '',
     '[작성 원칙]',
     STYLE,
-    '- 자료 우선순위: ① 학교 평가계획의 수행평가 ② 선생님이 쓴 활동 평어(엑셀 · 포트폴리오) ③ 단원별 주요 활동(수업 기록).',
-    xl.length ? '- [엑셀 활동 평어]는 선생님이 이 학생에게 직접 쓴 활동(단원)별 평어입니다. 수행평가와 마찬가지로 여기 있는 활동(단원)은 하나도 빼지 않고 모두 담습니다. 각 활동의 핵심 결과를 한 구절로 줄여 쓰고, 점수는 쓰지 않습니다.' : '',
-    xl.length ? '- 엑셀 활동과 수행평가가 같은 단원·활동이면 한 구절로 합쳐 한 번만 씁니다. 엑셀과 포트폴리오에 같은 활동이 함께 있어도 한 번만 씁니다.' : '',
-    xlBlank.length ? '- [엑셀에서 비어 있는 활동]은 ③ 단원별 주요 활동·수행평가 기준·수업 기록에서 그 단원(활동)의 학습 내용을 찾아 한 구절로 씁니다. 자료에서 찾을 수 없을 때만 뺍니다.' : '',
-    mustN > 4 ? '- 꼭 담을 활동이 ' + mustN + '개로 많습니다. 2~3개 단원·활동을 한 문장에 묶어 쓰고, 그래도 다 담을 수 없으면 문장 수를 ' + sents + '문장보다 늘려도 됩니다. 활동을 빼는 것보다 문장을 늘리는 것이 우선이며, 글자 수 제한은 지킵니다.' : '',
-    items.length ? '- [수행평가] 항목은 하나도 빠짐없이 모두 담습니다. 각 활동이 무엇이었는지(평가 내용) 구체적으로 드러나게 쓰고, 같은 활동의 포트폴리오 활동 평어가 있으면 그 내용으로 학생의 모습을 구체화합니다.' : '- 학교 평가계획이 없으므로 포트폴리오 활동 평어와 단원별 주요 활동을 바탕으로 씁니다.',
-    '- 포트폴리오 활동 평어가 없거나 부족한 활동은 학생의 수준과 기준 문장, ③ 단원별 주요 활동과 포트폴리오 수업 기록을 바탕으로 씁니다.',
-    '- 수행평가가 없거나 적으면 ③에서 ★ 평가 차시와 포트폴리오 수업 중 대표 활동 2~3개를 골라 씁니다.',
-    '- 활동이 문장 수보다 많으면 비슷한 활동을 한 문장에 묶어 ' + sents + '문장 안팎으로 씁니다. 묶을 때도 활동 하나하나가 무엇이었는지 드러나게 씁니다.',
+    '- 단원 하나에 한 문장이 기본입니다(모두 ' + picked.length + '개 단원). 수행평가가 같은 단원에 둘 이상이면 한 문장에 합칩니다. 목표 분량은 ' + sents + '문장이며, 단원을 빼지 않습니다.',
+    '- 1순위 단원: 선생님이 쓴 이 학생의 평어가 바탕입니다. 그 내용(무엇을 했고 무엇을 할 수 있는지)을 살려 한 문장으로 줄이고 다듬기만 합니다. 새로 지어내거나 두루뭉술하게 바꾸지 않습니다.',
+    '- 1순위 단원 가운데 적어도 한 문장은 그 평어의 구체적인 내용(작품·활동 이름, 학생이 한 일)이 그대로 드러나게 씁니다. 이 문장이 이 학생만의 평어임을 보여 줍니다.',
+    '- 2순위 단원: 예시 평어의 표현을 참고해 이 단원 활동으로 씁니다. 예시를 그대로 베끼지 않고, 수준이 있으면 그 수준에 맞춥니다.',
+    '- 3순위 단원: 단원 주요 활동 가운데 대표 활동 하나를 골라, 그 활동에서 할 수 있게 된 것을 씁니다.',
+    '- 수행평가가 있는 단원은 그 평가 내용이 무엇이었는지 드러나게 씁니다. 수준이 "하"이면 할 수 있게 된 부분까지만 사실대로 씁니다(예: "도움을 받아 ~함").',
     '',
-    '[교과 평어 문체 — 행동발달과 다르게 "결과" 중심으로]',
-    '- 각 문장은 "어떤 활동에서 무엇을 어떻게 해냈는지(할 수 있는지)"라는 학습 결과만 씁니다. 예: "~을 읽고 인물의 마음을 짐작하여 까닭과 함께 말함.", "~의 원리를 이해하고 ~을 바르게 계산함.", "~을 관찰하여 특징을 기록하고 공통점과 차이점을 설명함."',
-    '- 정성적인 표현은 넣지 않습니다: 태도·성품·감정·칭찬 꾸밈말(성실하게, 적극적으로, 즐겁게, 열심히, 흥미를 가지고, 뛰어난, 돋보임, 인상적임, 훌륭함, 우수함, 자신감 있게 등)과 미래 기대 문장(~이 기대됨, ~할 것으로 보임)은 쓰지 않습니다.',
-    '- 포트폴리오 활동 평어에 칭찬·태도 표현이 있어도 그 안의 학습 결과(무엇을 했고 무엇을 할 수 있는지)만 뽑아 씁니다.',
-    '- 문장 끝은 "~함.", "~할 수 있음.", "~을 설명함.", "~을 표현함."처럼 결과를 나타내는 명사형으로 맺고, "~보임.", "~기대됨."은 쓰지 않습니다.',
-    '- 수준이 "하"이면 할 수 있게 된 부분까지만 사실대로 씁니다(예: "~을 도움을 받아 ~함."). "상·중·하", "수준", "평가" 같은 낱말과 성취기준 번호는 쓰지 않습니다.',
+    '[문체 — 결과·행동 중심, 간결하게]',
+    '- 각 문장은 "어떤 활동에서 무엇을 어떻게 해냈는지(할 수 있는지)"만 씁니다. 예: "~을 읽고 인물의 마음을 짐작하여 까닭과 함께 말함.", "~의 원리를 이해하고 ~을 바르게 계산함."',
+    '- 정성적인 표현은 쓰지 않습니다: 성실하게, 적극적으로, 즐겁게, 열심히, 흥미를 가지고, 뛰어난, 돋보임, 인상적임, 훌륭함, 우수함, 자신감 있게 같은 태도·감정·칭찬 꾸밈말과 "~기대됨", "~보임" 같은 끝맺음.',
+    '- 선생님 평어에 칭찬·태도 표현이 있어도 그 안의 학습 결과만 남깁니다.',
+    '- "상·중·하", "수준", "평가", "1순위" 같은 낱말과 성취기준 번호, 점수는 쓰지 않습니다.',
     '- 공백 포함 ' + limit + '자를 넘기지 않습니다.',
-    TR ? '\n[전입생] ' + TR.date.slice(5, 7).replace(/^0/, '') + '월 ' + TR.date.slice(8).replace(/^0/, '') + '일에 우리 학교로 전입한 학생입니다. 아래 자료는 전입 뒤의 것만 남겼습니다. 전입 전 단원·활동·수행평가는 쓰지 않습니다.' +
-      (prevTxt ? '\n- 이전 학교 기록(아래)은 이미 나이스에 있습니다. 그 뒤에 이어 붙일 우리 학교 활동 내용만 ' + sents + '문장으로 씁니다. 이전 기록의 활동이나 표현을 되풀이하지 않습니다.\n[이전 학교 기록 — 참고만, 다시 쓰지 않음]\n' + mask(prevTxt, st) : '') : '',
+    TR ? '\n[전입생] ' + TR.date.slice(5, 7).replace(/^0/, '') + '월 ' + TR.date.slice(8).replace(/^0/, '') + '일에 전입한 학생입니다. 아래 단원은 전입 뒤의 것만 남겼습니다.' +
+      (prevTxt ? '\n- 이전 학교 기록(아래)은 이미 나이스에 있습니다. 그 뒤에 이어 붙일 우리 학교 활동 내용만 씁니다. 이전 기록을 되풀이하지 않습니다.\n[이전 학교 기록 — 참고만]\n' + mask(prevTxt, st) : '') : '',
     '',
-    styleBlock('subj_' + subj, items.map(p => p.content.split(' ')[0])),
-    items.length ? '[① 이번 학기 수행평가 — 반드시 모두 포함]\n' + plan : '',
-    '',
-    xlTxt ? '[② 선생님이 쓴 활동 평어 (엑셀) — 반드시 모두 포함]\n' + xlTxt : '',
-    xlBlank.length ? '[② 엑셀에서 비어 있는 활동 — 교육과정 자료로 채워 포함] ' + xlBlank.map(i => i.label + (i.score ? '(점수 ' + i.score + ')' : '')).join(', ') : '',
-    wk ? '[② 포트폴리오 활동 평어]\n' + wk : '[② 포트폴리오 활동 평어] 없음',
-    unitTxt ? '\n[③ 단원별 주요 활동 — 학년 교육과정, ★는 평가 차시]\n' + unitTxt : '',
-    pfTxt ? '\n[③ 포트폴리오에 쌓인 수업 기록(학급 공통)]\n' + pfTxt : '',
-    units ? '\n[③ 원다이어리 수업 기록] ' + units : '',
-    info.memo ? '\n[교사 메모] ' + mask(info.memo, st) : '',
+    styleBlock('subj_' + subj, picked.map(u => String(u.unit).replace(/^\d+\.\s*/, '').split(' ')[0])),
+    '[고른 단원]',
+    block,
+    info.memo ? '\n[교사 메모 — 꼭 반영] ' + mask(info.memo, st) : '',
     '',
     '아래 JSON 형식으로만 답하세요. {"text": "완성된 최종 평어 한 문단"}'
   ].filter(x => x !== '').join('\n');
@@ -261,7 +253,7 @@ export async function draftSubject(st, subj, info) {
 /* ---------- 3) 창의적 체험활동 ---------- */
 export async function draftChang(st, info) {
   const L = Object.assign({}, DEFAULT_LIMITS, M.settings.limits || {});
-  const fmt = arr => arr.map(e => '- ' + (e.date || e.when || '') + ' ' + e.title).join('\n') || '- 없음';
+  const fmt = arr => arr.map(e => '- ' + (e.date || e.when || '') + ' ' + e.title + (e.detail ? ' — 세부: ' + mask(e.detail, st) : '')).join('\n') || '- 없음';
   const dong = info.dong || [], hasClub = !!(dong.length || info.clubNote || info.clubMemo);
   if (useDemo()) return { jayul: demoText(info.jayul.slice(0, 3).map(e => e.title + '에 참여'), 300),
     dong: hasClub ? demoText([info.angle ? '(' + info.angle + ')' : ''].concat(String(info.clubNote || '').split(/[.\n]/).filter(s => s.trim()).slice(0, 2), dong.map(e => e.title + '에 참여'), info.clubMemo ? [info.clubMemo] : []), 250) : '',
@@ -277,6 +269,12 @@ export async function draftChang(st, info) {
     '- 학생 개인 기록이 있으면 그 활동과 연결해 구체적으로 씁니다. 없으면 활동의 의미 중심으로 씁니다.',
     '- 자율·자치 글은 공백 포함 ' + L.chang + '자 이내, 동아리 글은 ' + L.dong + '자 이내, 진로 글은 ' + L.jinro + '자 이내로 씁니다. 활동이 많으면 중요한 활동을 골라 씁니다.',
     '- 동아리 활동은 자율·자치 글에 넣지 않고 동아리 글에만 씁니다.',
+    '',
+    '[행사 고르기와 세부 내용 — 복붙처럼 보이지 않게]',
+    '- 영역마다 대표 행사 2~4개를 골라, 행사 이름만 나열하지 말고 그 행사에서 실제로 한 구체적인 활동을 씁니다.',
+    '- "세부"는 선생님 메모와 알림장에서 이 학생 몫으로 고른 조각입니다. 문장을 그대로 옮기지 말고 2~3개로 쪼개거나 비슷한 표현으로 바꿔 씁니다. 세부에 없는 활동은 지어내지 않습니다.',
+    info.actAngle ? '- 이 학생 글의 초점: ' + info.actAngle + '. 행사마다 이 초점으로 풀어 씁니다.' : '',
+    (info.avoidJ || []).filter(Boolean).length ? '- 아래는 이미 다른 학생에게 쓴 자율·자치 글입니다. 첫머리, 문장 구조, 핵심 표현이 겹치지 않게 씁니다.\n' + info.avoidJ.filter(Boolean).slice(0, 4).map(t => '  · ' + mask(t, st)).join('\n') : '',
     '',
     hasClub ? [
       '[동아리 글 쓰는 법]',
