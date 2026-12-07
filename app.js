@@ -1206,7 +1206,10 @@ async function genChang(st, evs, onlyClub, shuffle) {
   const T = transferOf(st);
   const part = evs.filter(e => C.skip[e.id] === undefined ? !(absentOn(st, e.date) || (T && e.date && e.date < T.date)) : !C.skip[e.id]);
   const p = praiseOf(st), E = collect(st);
-  const personal = [p && p.assignedRole1 ? '1인1역: ' + [p.assignedRole1, p.assignedRole2].filter(Boolean).join(', ') : '', E.works.filter(w => !w.subject || /창체|자율|동아리|진로/.test(w.subject)).map(w => '작품: ' + w.title + (w.comment ? ' (소감: ' + w.comment.slice(0, 80) + ')' : '')).join('\n')].filter(Boolean).join('\n');
+  const personal = [p && p.assignedRole1 ? '1인1역: ' + [p.assignedRole1, p.assignedRole2].filter(Boolean).join(', ') : '', E.works.filter(w => !w.subject || /창체|자율|동아리|진로/.test(w.subject)).map(w => '작품: ' + w.title + (w.comment ? ' (소감: ' + w.comment.slice(0, 80) + ')' : '')).join('\n'),
+    // 관찰일지·하루 기록 가운데 동아리·행사 이야기 (지도 기록은 뺌) → 개별화 근거
+    E.obs.filter(o => /동아리|캠페인|행사|발표회|체험/.test(o.text)).map(o => '관찰: ' + o.text).join('\n'),
+    (E.daily || []).filter(d => d.kind !== '지도' && /동아리|캠페인|행사|발표회|체험/.test((d.sit || '') + d.text)).map(d => '하루 기록: ' + (d.sit ? d.sit + ' — ' : '') + d.text).join('\n')].filter(Boolean).join('\n');
   // 다른 학생 동아리 글(이름 없음)과 겹치지 않게: 최근 글 몇 개를 넘기고, 학생마다 초점을 돌려 가며 줌
   const others = M.roster.filter(s => s.id !== st.id).map(s => ((M.drafts[s.id] || {}).chang || {})).filter(c => c.dong).sort((a, b) => (b.dongAt || 0) - (a.dongAt || 0)).map(c => c.dong);
   const idx = Math.max(0, M.roster.findIndex(s => s.id === st.id));
@@ -1228,15 +1231,58 @@ async function genChang(st, evs, onlyClub, shuffle) {
   C.dongAt = Date.now();
   await saveDraft(st.id, true);
 }
+/** 원다이어리 알림장 "# 오늘은 - 동아리: …"·수업 기록 과목 "동아리"(창체 줄 중 동아리 이야기 포함)를 날짜순으로 */
+function clubFromDiary() {
+  const L = lessonsBySubject(), out = [], seen = new Set();
+  (L['동아리'] || []).concat((L['창체'] || []).filter(l => /동아리/.test(l.text))).sort((a, b) => a.date.localeCompare(b.date)).forEach(l => {
+    const k = l.text.replace(/\s/g, ''); if (seen.has(k)) return; seen.add(k);
+    out.push({ md: l.date.slice(5).replace('-', '.'), text: l.text.trim() });
+  });
+  return out;
+}
 function clubView(el) {
   const evs = changEvents().filter(e => e.on && e.area === '동아리');
-  el.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">동아리 활동 기록 (반 공통)</h3><span class="sp"></span><button class="btn pri" id="clubSave">저장</button></div>
+  el.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">동아리 활동 기록 (반 공통)</h3><span class="sp"></span><button class="btn" id="clubPull" title="원다이어리 알림장 '# 오늘은 - 동아리: …'와 수업 기록의 동아리 시간 내용을 날짜순으로 모아 아래에 더합니다">📢 알림장·수업 기록에서 가져오기</button><button class="btn pri" id="clubSave">저장</button></div>
     <p class="small muted" style="margin:6px 0">한 해 동아리에서 한 활동을 날짜나 차시별로 적어 주세요. 학생마다 이 기록에서 몇 가지를 골라 순서·문장·낱말을 바꾸고, 초점(역할, 결과물, 협력, 익힌 기능, 느낀 점, 나아진 점)을 돌려 가며 서로 다른 글로 씁니다. 학생 이름은 적지 마세요. 학생별 특별한 모습은 ③ 학생별 평어의 "동아리 메모"에 적습니다.</p>
     <textarea id="clubNote" style="min-height:220px" placeholder="예)\n동아리명: 그림책 만들기부\n4월: 좋아하는 그림책을 소개하고 줄거리 바꾸어 쓰기\n5월: 모둠별로 이야기 구성하고 장면 나누기\n7월: 수채 물감으로 장면 그림 그리기\n10월: 완성한 그림책을 1학년 동생들에게 읽어 주기">${esc(M.chang.clubNote || '')}</textarea>
     ${evs.length ? '<p class="small muted" style="margin:8px 0 0">① 활동 고르기에서 "동아리"로 고른 행사 ' + evs.length + '개도 함께 씁니다: ' + evs.map(e => esc(e.title)).join(', ') + '</p>' : ''}</div>
+    <div class="card"><div class="row"><h3 style="margin:0">학생별로 한꺼번에 넣기</h3></div>
+    <p class="small muted" style="margin:6px 0">한글·구글 문서에 학생별로 써 둔 동아리 내용을 통째로 복사해 붙여 넣으세요. 원문은 저장하지 않고 학생별로 나눈 것만 저장합니다.</p>
+    <div class="row"><select id="cbMode" style="width:auto"><option value="name">학생 이름(번호+이름)으로 시작하는 줄로 나누기</option><option value="order">한 줄(문단) = 한 학생, 번호 순서대로</option></select>
+      <select id="cbTo" style="width:auto"><option value="memo">동아리 메모로 (AI가 반영해 새로 씀)</option><option value="text">동아리 평어 칸에 그대로 (확정한 학생은 건너뜀)</option></select></div>
+    <textarea id="cbTxt" style="min-height:120px;margin-top:6px" placeholder="여기에 붙여 넣기"></textarea>
+    <div class="row" style="margin-top:6px"><span class="sp"></span><button class="btn" id="cbSplit">학생별로 나누기</button></div><div id="cbPrev"></div></div>
     <div class="card"><div class="row"><h3 style="margin:0">동아리 글만 모두 다시 쓰기</h3><span class="sp"></span><button class="btn" id="clubAll">확정 안 한 학생 모두</button></div>
     <p class="small muted" style="margin:6px 0 0">자율·자치와 진로 글은 그대로 두고 동아리 글만 새로 씁니다. 앞 학생 글과 겹치지 않게 차례로 씁니다.</p></div>`;
   $('clubSave').onclick = async () => { M.chang.clubNote = $('clubNote').value; await saveYear({ chang: M.chang }); toast('동아리 기록을 저장했습니다.'); };
+  // 알림장·수업 기록에서 동아리 시간에 한 일 모으기 (실제 수업 내용)
+  $('clubPull').onclick = () => {
+    const got = clubFromDiary();
+    if (!got.length) return toast('원다이어리 알림장·수업 기록에서 동아리 내용을 찾지 못했습니다. 알림장 "# 오늘은" 아래에 "- 동아리: 내용"처럼 적으면 다음부터 모입니다.', 7000);
+    const cur = $('clubNote').value, add = got.filter(g => cur.indexOf(g.text) < 0);
+    $('clubNote').value = (cur.trim() ? cur.trim() + '\n' : '') + add.map(g => '- ' + g.md + ' ' + g.text).join('\n');
+    toast(add.length + '줄을 더했습니다. 확인하고 [저장]을 눌러 주세요.', 5000);
+  };
+  let cbParts = null;
+  $('cbSplit').onclick = () => {
+    const t = $('cbTxt').value; if (!t.trim()) return toast('붙여 넣어 주세요.');
+    const ros = M.roster.slice().sort((a, b) => a.no - b.no);
+    if ($('cbMode').value === 'order') { const ls = t.replace(/\r/g, '').split(/\n+/).map(l => l.trim()).filter(l => l.length >= 10); cbParts = {}; ros.forEach((s, i) => { if (ls[i]) cbParts[s.id] = ls[i]; }); if (ls.length !== ros.length) toast('줄 ' + ls.length + '개, 학생 ' + ros.length + '명입니다. 순서가 맞는지 꼭 확인해 주세요.', 7000); }
+    else { const r = splitCounsel(t); cbParts = {}; Object.keys(r.by).forEach(k => { cbParts[k] = r.by[k].join(' '); }); }
+    $('cbTxt').value = '';
+    $('cbPrev').innerHTML = `<div class="small muted" style="margin:8px 0">${Object.keys(cbParts).length}/${ros.length}명 · 칸에서 고칠 수 있습니다</div>` + ros.map(s => `<div class="row" style="align-items:flex-start;margin:4px 0"><b style="width:90px">${s.no}. ${esc(s.name)}</b><textarea data-cb="${s.id}" style="min-height:50px;flex:1">${esc(cbParts[s.id] || '')}</textarea></div>`).join('') + '<div class="row"><span class="sp"></span><button class="btn pri" id="cbSave">저장</button></div>';
+    $('cbSave').onclick = async () => {
+      const to = $('cbTo').value; let n = 0, skip = 0;
+      busy('저장 중...', 50);
+      for (const s of ros) {
+        const v = el.querySelector(`[data-cb="${s.id}"]`).value.trim(); if (!v) continue;
+        const C = D(s.id).chang = D(s.id).chang || {};
+        if (to === 'text') { if (C.locked) { skip++; continue; } pushHist(C, C.dong); C.dong = v; C.dongAt = Date.now(); } else C.clubMemo = v;
+        await saveDraft(s.id, true); n++;
+      }
+      busy(null); toast(n + '명에게 ' + (to === 'text' ? '동아리 평어로' : '동아리 메모로') + ' 넣었습니다.' + (skip ? ' 확정한 ' + skip + '명은 건너뛰었습니다.' : ''), 5000); render();
+    };
+  };
   $('clubAll').onclick = async () => {
     M.chang.clubNote = $('clubNote').value; await saveYear({ chang: M.chang });
     if (!M.chang.clubNote.trim() && !evs.length) return toast('동아리 기록을 먼저 적어 주세요.');
