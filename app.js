@@ -1347,7 +1347,7 @@ function yClose(el) {
       <label><input type="checkbox" id="akChang" checked> 창체</label><label><input type="checkbox" id="akHaeng" checked> 행동발달</label><span class="sp"></span><button class="btn pri" id="akGo">AI용 엑셀 받기</button></div>
     <div class="row" style="margin-top:8px"><span class="small muted">프롬프트 복사:</span><button class="btn sm" data-pr="교과">교과</button><button class="btn sm" data-pr="창체">창체</button><button class="btn sm" data-pr="행발">행동발달</button></div></div>
   <div class="card"><h3>내려받기</h3><div class="row">
-    <button class="btn pri" id="allCsv">모든 평어 CSV (엑셀용)</button><button class="btn" id="bk">전체 백업 (JSON)</button><button class="btn" id="bkYear" title="확정한 평어를 문장 은행에 쌓아 내년 평어의 예시로 씁니다">올해 확정 평어를 문장 은행에 쌓기</button></div>
+    <button class="btn pri" id="finXl" title="행발·창체·교과 최종 평어를 엑셀 하나로. 영역별 시트에 번호 순으로 있어 나이스에 차례로 복사해 붙이기 좋습니다">📗 최종 평어 엑셀 (나이스 입력용)</button><button class="btn" id="allCsv">모든 평어 CSV</button><button class="btn" id="bk">전체 백업 (JSON)</button><button class="btn" id="bkYear" title="확정한 평어를 문장 은행에 쌓아 내년 평어의 예시로 씁니다">올해 확정 평어를 문장 은행에 쌓기</button></div>
     <p class="small muted">백업 파일에는 학생 기록이 들어 있습니다. 선생님 컴퓨터나 개인 드라이브에만 보관하고 GitHub·공유 폴더에는 올리지 마세요.</p></div>
   <div class="note">📌 <b>연말 마감 계획</b> — 학부모용 PDF를 보내고 백업을 받은 뒤, 포트폴리오 사진을 비우면 다음 해에도 Firebase 무료 범위 안에서 쓸 수 있습니다. 사진 비우기는 되돌릴 수 없어 선생님 확인을 받은 뒤 따로 만들 예정입니다.</div>`;
   $('akGo').onclick = async () => {
@@ -1358,6 +1358,7 @@ function yClose(el) {
     busy(null);
   };
   el.querySelectorAll('[data-pr]').forEach(b => b.onclick = () => navigator.clipboard.writeText(aiPromptSet()[b.dataset.pr]).then(() => toast(b.dataset.pr + ' 프롬프트를 복사했습니다. AI 새 창에 엑셀과 함께 붙여 넣으세요.', 4000)));
+  $('finXl').onclick = async () => { busy('최종 평어 엑셀 만드는 중...', 50); try { await exportFinalXlsx(); toast('엑셀을 받았습니다. 영역별 시트에서 학생 순서대로 복사해 나이스에 붙여 넣으세요.', 5000); } catch (e) { toast('만들지 못했습니다: ' + e.message, 6000); } busy(null); };
   $('allCsv').onclick = () => {
     const rows = [['번호', '이름', '행동특성 및 종합의견', '창체(자율·자치)', '창체(동아리)', '창체(진로)'].concat(SUBJECTS)];
     M.roster.forEach(s => { const d = M.drafts[s.id] || {}; rows.push([s.no, s.name, (d.haeng || {}).text || '', (d.chang || {}).jayul || '', (d.chang || {}).dong || '', (d.chang || {}).jinro || ''].concat(SUBJECTS.map(x => ((d.subj || {})[x] || {}).text || ''))); });
@@ -1449,6 +1450,35 @@ async function exportAiXlsx(sem, kinds) {
     if (!n) toast(sem + ' 교과 자료(수행평가·엑셀·포트폴리오 평어)가 없습니다.', 5000);
   }
   X.writeFile(wb, M.year + '_AI평어자료' + (kinds.subj ? '_' + sem : '') + '.xlsx');
+}
+
+/* ---------------- 나이스 입력용: 최종 평어 엑셀 하나 ---------------- */
+async function exportFinalXlsx() {
+  const X = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  const wb = X.utils.book_new(), L = Object.assign({}, AI.DEFAULT_LIMITS, M.settings.limits || {});
+  const ros = M.roster.slice().sort((a, b) => a.no - b.no);
+  const info = (t, lim) => { const m = AI.measure(t); return [m.chars, m.bytes, t ? (lim && m.chars > lim ? '글자 수 넘침' : '') : '비어 있음']; };
+  const sheet = (name, head, rows, widths) => {
+    const ws = X.utils.aoa_to_sheet([head].concat(rows));
+    ws['!cols'] = widths.map(w => ({ wch: w }));
+    ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length, c: head.length - 1 } }) };
+    X.utils.book_append_sheet(wb, ws, name.slice(0, 31));
+  };
+  const D2 = s => M.drafts[s.id] || {};
+  // 1) 한눈에: 학생 한 줄
+  const subjs = SUBJECTS.filter(x => ros.some(s => ((D2(s).subj || {})[x] || {}).text));
+  sheet('한눈에', ['번호', '이름', '행동특성 및 종합의견', '자율·자치', '동아리', '진로'].concat(subjs.map(x => x === '학교자율' ? '학교자율시간' : x)),
+    ros.map(s => { const d = D2(s), c = d.chang || {}; return [s.no, s.name, (d.haeng || {}).text || '', c.jayul || c.text || '', c.dong || '', c.jinro || ''].concat(subjs.map(x => ((d.subj || {})[x] || {}).text || '')); }),
+    [5, 8, 60, 45, 40, 45].concat(subjs.map(() => 45)));
+  // 2) 영역별: 나이스 화면 순서대로 위에서부터 복사
+  const one = (name, get, lim) => sheet(name, ['번호', '이름', name.replace(/^\d\.\s*/, ''), '글자 수', '바이트', '확정', '확인'],
+    ros.map(s => { const [t, lk] = get(D2(s)); return [s.no, s.name, t || ''].concat(info(t, lim).slice(0, 2), [lk ? 'O' : '', info(t, lim)[2]]); }), [5, 8, 90, 7, 7, 5, 12]);
+  one('행동특성 및 종합의견', d => [(d.haeng || {}).text, (d.haeng || {}).locked], L.haeng);
+  one('창체 자율·자치', d => [(d.chang || {}).jayul || (d.chang || {}).text, (d.chang || {}).locked], L.chang);
+  one('창체 동아리', d => [(d.chang || {}).dong, (d.chang || {}).locked], L.dong);
+  one('창체 진로', d => [(d.chang || {}).jinro, (d.chang || {}).locked], L.jinro);
+  SUBJECTS.forEach(x => one('교과 ' + (x === '학교자율' ? '학교자율시간' : x), d => [((d.subj || {})[x] || {}).text, ((d.subj || {})[x] || {}).locked], L.subj));
+  X.writeFile(wb, M.year + '_최종평어_나이스입력용.xlsx');
 }
 
 /* ---------------- 파일 내려받기 ---------------- */
