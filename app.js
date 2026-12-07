@@ -916,6 +916,26 @@ function sameText(a, b) {
   const A = bg(x), B = bg(y); let c = 0; A.forEach(g => { if (B.has(g)) c++; });
   return c / Math.min(A.size, B.size) > 0.6;
 }
+/** 학생끼리 거의 같은 글 찾기: 글마다 가장 닮은 다른 글의 번호(없으면 -1). 세 글자 묶음이 th 이상 겹치면 같은 글로 봄 */
+function nearDups(texts, th = 0.55) {
+  const g = t => { const s = String(t || '').replace(/[^가-힣0-9]/g, ''), z = new Set(); for (let i = 0; i < s.length - 2; i++) z.add(s.slice(i, i + 3)); return z; };
+  const G = texts.map(g);
+  return G.map((a, i) => {
+    if (a.size < 20) return -1;
+    let best = -1, bs = th;
+    G.forEach((b, j) => { if (j === i || b.size < 20) return; let c = 0; a.forEach(x => { if (b.has(x)) c++; }); const s = c / (a.size + b.size - c); if (s >= bs) { bs = s; best = j; } });
+    return best;
+  });
+}
+/** 교과 평어 점검: 다른 학생과 거의 같음 · 엑셀 평어를 불러오기 전에 쓴 글 · 선생님 개별 평어 내용이 안 보임 */
+function subjFlags(r, xmeta, dupNo) {
+  const x = r.X, f = [];
+  if (!x.text) return f;
+  if (dupNo) f.push('다른 학생(' + dupNo + '번)과 거의 같은 글');
+  if (xmeta && r.xl.some(i => i.text) && (!x.genAt || x.genAt < xmeta.at)) f.push('엑셀 평어를 불러오기 전에 쓴 글');
+  if (r.picked.some(u => u.tier === 1) && !r.picked.some(u => u.tier === 1 && u.pf.concat(u.xl).some(w => xlCovered(x.text, w.text)))) f.push('개별 평어 내용이 안 보임');
+  return f;
+}
 function xlBankFor(subj, sem) {
   const b = M.xlBank || {};
   return (sem === '전체' ? (b['1학기'] || []).concat(b['2학기'] || []) : (b[sem] || [])).filter(x => x.subj === subj);
@@ -971,6 +991,9 @@ function ySubj(el) {
   const withXl = rowsInfo.filter(r => r.xl.length).length;
   const xbank = xlBankFor(subj, sem);
   const xmeta = M.xlMeta[sem];
+  const dupIdx = nearDups(rowsInfo.map(r => r.X.text));
+  rowsInfo.forEach((r, i) => { r.flags = subjFlags(r, xmeta, dupIdx[i] >= 0 ? rowsInfo[dupIdx[i]].s.no : 0); });
+  const bad = rowsInfo.filter(r => r.flags.length && !r.X.locked);
   // 평가 기록 준비 점검: 수행평가 + 엑셀 활동 + 포트폴리오 활동 평어가 있는 수업 → 문장 수만큼 있는지, 기록이 없는 교육과정 단원은 어디인지
   const recs = [];
   const addRec = (label, unit) => { const k = String(label || '').replace(/\s/g, ''); if (k && !recs.some(r => r.k === k)) recs.push({ k, label: String(label), unit: unit || '' }); };
@@ -1001,11 +1024,14 @@ function ySubj(el) {
       ${t2 ? '' : ' <a href="#base/bank/subj_' + encodeURIComponent(subj) + '">문장 은행</a>에 출판사 평어를 넣으면 2순위로 씁니다.'}
       <span class="sp"></span><button class="btn sm" id="repickAll" style="margin-top:6px">🎲 확정 안 한 학생 모두 다시 고르기</button></div>`;
     })()}
+    ${bad.length ? `<div class="note gold" style="margin-top:8px;font-size:13px"><b>⚠ 다시 봐야 할 평어 ${bad.length}명</b> — ${bad.map(r => r.s.no + '번').join(', ')}<br>
+      다른 학생과 거의 같은 글이거나, 선생님이 쓴 개별 평어(포트폴리오·엑셀) 내용이 빠졌거나, 엑셀 평어를 불러오기 전에 쓴 글입니다. 학생 칸의 노란 표시에서 까닭을 볼 수 있습니다.
+      <div class="row" style="margin-top:6px"><button class="btn sm pri" id="fixBad">이 ${bad.length}명만 다시 쓰기</button><span class="small muted">AI 사용 한도가 끝났으면 <a href="#year/close">마감 · 백업 → AI 새 창용 자료</a>로 써 주세요.</span></div></div>` : ''}
     <div class="note hidden">평가 기록 <b>${recs.length}개</b> (수행평가 ${items.length} · 엑셀 활동 · 포트폴리오 평어 수업) — ${sents}문장에는 ${needLo === needHi ? needLo : needLo + '~' + needHi}개가 필요합니다. ${recs.length >= needLo ? '충분합니다.' : '<b>' + (needLo - recs.length) + '개 이상 더 필요합니다.</b> 아래 단원 중에서 엑셀이나 포트폴리오에 평가 기록을 더해 주세요.'}
       ${noRecUnits.length ? `<details ${recs.length < needLo ? 'open' : ''} style="margin-top:6px"><summary class="small">기록이 없는 교육과정 단원 ${noRecUnits.length}개 (${sem})</summary><div class="small" style="margin-top:4px">${noRecUnits.map(u => { const star = u.acts.filter(a => /★/.test(a)); return '<div>· <b>' + esc(u.unit) + '</b>' + (u.month ? ' <span class="muted">' + esc(u.month) + '월~</span>' : '') + (star.length ? ' <span class="muted">— ★ ' + esc(star.join(', ').replace(/★/g, '')) + '</span>' : '') + '</div>'; }).join('')}</div></details>` : (units.length ? '' : ' <span class="muted">(교육과정 단원 자료가 없어 단원별 점검은 못 합니다)</span>')}</div>
     ${items.length ? `<details style="margin-top:8px"><summary class="small"><b>이번 ${sem} 수행평가 ${items.length}개</b> — 평어에 반드시 들어갑니다</summary>${items.map((p, i) => `<div class="ev"><span class="d">${esc(p.month)}</span><span class="tx"><b>${i + 1}. ${esc(p.content)}</b> <span class="muted small">[${esc(p.unit)}] ${esc(p.type)}</span>${p.lv && p.lv.상 ? '<div class="small muted">상: ' + esc(p.lv.상) + '</div>' : ''}</span></div>`).join('')}</details>` : ''}
     <div id="pasteBox" class="hidden" style="margin-top:10px"><textarea id="pasteTa" placeholder="엑셀에서 [이름 · 수행평가1 수준 · 수행평가2 수준 ...] 순서로 복사해 붙여 넣으세요 (수준: 상/중/하)"></textarea><button class="btn sm pri" id="pasteGo" style="margin-top:6px">적용</button></div></div>
-  ${rowsInfo.map(({ s, X, T, works, xl, shown, picked }) => {
+  ${rowsInfo.map(({ s, X, T, works, xl, shown, picked, flags }) => {
     const pk = new Set(picked.map(u => u.key));
     const tierTag = u => u.tierNow === 1 ? '<span class="tag blue" title="선생님이 쓴 개별 평어">1 개별</span>' : u.tierNow === 2 ? '<span class="tag gold" title="출판사·예시 평어">2 예시</span>' : '<span class="tag gray" title="교육과정 활동으로 AI가 씀">3 AI</span>';
     const unitTable = shown.length ? `<div class="row small" style="margin:8px 0 2px"><b>단원 고르기</b> <span class="muted">${pk.size}개 선택</span><span class="sp"></span><button class="btn sm" data-rp="${s.id}" ${X.locked ? 'disabled' : ''}>🎲 다시 고르기</button></div>` + shown.map(u => `<div class="ev ${pk.has(u.key) ? '' : 'off'}" style="display:block">
@@ -1029,7 +1055,7 @@ function ySubj(el) {
     <div><textarea data-tx="${s.id}" style="min-height:150px" ${X.locked ? 'readonly' : ''}>${esc(X.text || '')}</textarea>
       <div class="row"><span class="cwrap">${counterHtml(X.text, limit)}</span><span class="sp"></span><button class="btn sm" data-g="${s.id}" ${X.locked ? 'disabled' : ''}>🤖 초안</button>${(X.hist || []).some(h => h.text !== X.text) && !X.locked ? '<button class="btn sm" data-u="' + s.id + '" title="바로 전 초안으로 되돌립니다">이전 글</button>' : ''}<button class="btn sm" data-c="${s.id}">복사</button><button class="btn sm" data-l="${s.id}">${X.locked ? '확정 풀기' : '확정'}</button></div>
       <div class="iwrap">${issuesHtml(X.text, limit)}</div>
-      ${X.text ? '<div class="issues">' + picked.map(u => { const src = u.pf.map(w => w.text).concat(u.xl.map(x => x.text)); const ok = src.length ? src.some(t => xlCovered(X.text, t)) : u.plans.length ? u.plans.some(p => covered(X.text, p)) : xlCovered(X.text, u.unit + ' ' + u.acts.join(' ')); return `<span class="tag ${ok ? '' : 'warn'}" title="${esc(u.unit)}">${esc(String(u.unit).slice(0, 12))} ${ok ? '포함' : '빠짐?'}</span>`; }).join('') + (picked.some(u => u.tier === 1) && !picked.some(u => u.tier === 1 && u.pf.concat(u.xl).some(w => xlCovered(X.text, w.text))) ? '<span class="tag warn">개별 평어 내용이 안 보임</span>' : '') + '</div>' : ''}</div>
+      ${X.text ? '<div class="issues">' + picked.map(u => { const src = u.pf.map(w => w.text).concat(u.xl.map(x => x.text)); const ok = src.length ? src.some(t => xlCovered(X.text, t)) : u.plans.length ? u.plans.some(p => covered(X.text, p)) : xlCovered(X.text, u.unit + ' ' + u.acts.join(' ')); return `<span class="tag ${ok ? '' : 'warn'}" title="${esc(u.unit)}">${esc(String(u.unit).slice(0, 12))} ${ok ? '포함' : '빠짐?'}</span>`; }).join('') + flags.map(f => '<span class="tag warn">' + esc(f) + '</span>').join('') + '</div>' : ''}</div>
     </div></div>`;
   }).join('')}`;
   const R = id => rowsInfo.find(r => r.s.id === id);
@@ -1092,6 +1118,12 @@ function ySubj(el) {
     stopFlag = false; let ok = 0;
     for (let i = 0; i < t.length && !stopFlag; i++) { busy(subj + ' 다시 쓰기 (' + (i + 1) + '/' + t.length + ')', Math.round(i / t.length * 100), t[i].s.name, true); try { await gen(t[i]); ok++; } catch (e) { toast(e.message + ' — [모두 다시 쓰기]를 다시 누르면 남은 학생부터 이어서 씁니다.', 12000); if (/한도|키가 없/.test(e.message)) break; } }
     if (ok === t.length) sessionStorage.removeItem(k);
+    busy(null); toast(ok + '명 다시 썼습니다.'); render();
+  };
+  if ($('fixBad')) $('fixBad').onclick = async () => {
+    if (!confirm(bad.length + '명(' + bad.map(r => r.s.no + '번').join(', ') + ')의 ' + subj + ' 평어를 새로 씁니다. 이전 글은 각 학생의 [이전 글]로 돌아갈 수 있습니다. 진행할까요?')) return;
+    stopFlag = false; let ok = 0;
+    for (let i = 0; i < bad.length && !stopFlag; i++) { busy(subj + ' 다시 쓰기 (' + (i + 1) + '/' + bad.length + ')', Math.round(i / bad.length * 100), bad[i].s.name, true); try { await gen(bad[i]); ok++; } catch (e) { toast(e.message + ' — 남은 학생은 다시 누르면 이어서 씁니다.', 12000); if (/한도|키가 없/.test(e.message)) break; } }
     busy(null); toast(ok + '명 다시 썼습니다.'); render();
   };
   $('paste').onclick = () => $('pasteBox').classList.toggle('hidden');
@@ -1517,8 +1549,11 @@ async function exportFinalXlsx() {
     ros.map(s => { const d = D2(s), c = d.chang || {}; return [s.no, s.name, (d.haeng || {}).text || '', c.jayul || c.text || '', c.dong || '', c.jinro || ''].concat(subjs.map(x => ((d.subj || {})[x] || {}).text || '')); }),
     [5, 8, 60, 45, 40, 45].concat(subjs.map(() => 45)));
   // 2) 영역별: 나이스 화면 순서대로 위에서부터 복사
-  const one = (name, get, lim) => sheet(name, ['번호', '이름', name.replace(/^\d\.\s*/, ''), '글자 수', '바이트', '확정', '확인'],
-    ros.map(s => { const [t, lk] = get(D2(s)); return [s.no, s.name, t || ''].concat(info(t, lim).slice(0, 2), [lk ? 'O' : '', info(t, lim)[2]]); }), [5, 8, 90, 7, 7, 5, 12]);
+  const one = (name, get, lim) => {
+    const got = ros.map(s => get(D2(s))), dup = nearDups(got.map(g => g[0]));
+    sheet(name, ['번호', '이름', name.replace(/^\d\.\s*/, ''), '글자 수', '바이트', '확정', '확인'],
+      ros.map((s, i) => { const [t, lk] = got[i], m = info(t, lim); return [s.no, s.name, t || ''].concat(m.slice(0, 2), [lk ? 'O' : '', [m[2], dup[i] >= 0 ? ros[dup[i]].no + '번과 거의 같음' : ''].filter(Boolean).join(' · ')]); }), [5, 8, 90, 7, 7, 5, 18]);
+  };
   one('행동특성 및 종합의견', d => [(d.haeng || {}).text, (d.haeng || {}).locked], L.haeng);
   one('창체 자율·자치', d => [(d.chang || {}).jayul || (d.chang || {}).text, (d.chang || {}).locked], L.chang);
   one('창체 동아리', d => [(d.chang || {}).dong, (d.chang || {}).locked], L.dong);
