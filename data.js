@@ -5,7 +5,7 @@
  * ===================================================================== */
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithCredential, signOut } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
-import { getFirestore, doc, getDoc, getDocs, setDoc, collection, collectionGroup, deleteDoc } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
+import { getFirestore, doc, getDoc, getDocs, setDoc, collection, collectionGroup, deleteDoc, runTransaction } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 
 const CFG = window.TM_CONFIG;
 const TOKEN_KEY = 'tm_gtoken';
@@ -99,11 +99,12 @@ export async function loadPraise() {
 /* ---------------- 포트폴리오 읽기 ---------------- */
 export async function loadPortfolio() {
   const { db } = FB.hub;
-  const [cls, subs, evals, set] = await Promise.all([
+  const [cls, subs, evals, set, ros] = await Promise.all([
     getDocs(collection(db, 'pf_classes')),
     getDocs(collectionGroup(db, 'subs')),
     getDocs(collectionGroup(db, 'evals')),
-    getDoc(doc(db, 'pf_settings', 'main')).catch(() => null)
+    getDoc(doc(db, 'pf_settings', 'main')).catch(() => null),
+    getDoc(doc(db, 'pf_roster', 'main')).catch(() => null)
   ]);
   const evalMap = new Map(evals.docs.map(d => [d.id, d.data().text || '']));
   const classes = cls.docs.map(d => Object.assign({ id: d.id }, d.data()));
@@ -114,7 +115,8 @@ export async function loadPortfolio() {
       compliments: s.compliments || [], eval: evalMap.get(d.id) || '', date: c.date || '', title: c.title || '', subject: c.subject || '', category: c.category || '' };
   });
   const settings = set && set.exists() ? set.data() : {};
-  return { classes, works, categories: settings.categories || [], geminiKey: settings.geminiApiKey || '', geminiModel: settings.geminiModel || '' };
+  const roster = ros && ros.exists() ? (ros.data().students || []) : [];
+  return { classes, works, roster, categories: settings.categories || [], geminiKey: settings.geminiApiKey || '', geminiModel: settings.geminiModel || '' };
 }
 
 const photoCache = new Map();
@@ -155,3 +157,115 @@ export const store = {
     const out = {}; snap.docs.forEach(d => { out[d.id] = d.data(); }); return out;
   }
 };
+
+/* ---------------- 다른 앱 명부 고치기 (선생님이 고른 것만, 명부 칸만) ----------------
+ * ops: [{ op: 'add' | 'update' | 'remove', key(그 앱에서의 학생 열쇠), no, name, gender }]
+ */
+/** 포트폴리오: 학생 제출 화면의 이름 목록 (pf_roster/main) 을 통째로 바꿈 */
+export async function writePfRoster(list) {
+  const students = list.map(s => ({ no: Number(s.no) || 0, name: String(s.name || '').trim() })).filter(s => s.name).sort((a, b) => a.no - b.no);
+  await setDoc(doc(FB.hub.db, 'pf_roster', 'main'), { students, updatedAt: Date.now() });
+  return students;
+}
+
+/** 칭찬밭: 학생 기록(classroom/main/records/student.*)의 이름·번호만 고치거나, 새 학생을 넣거나, 학생 기록을 지움.
+ *  지우는 학생의 기록 전체를 돌려줌(통합앱에 백업용) */
+export async function writePraiseRoster(ops) {
+  const { db } = FB.praise;
+  const recRef = (key, k) => doc(db, 'classroom', 'main', 'records', key + '.' + k);
+  const snap = await getDocs(collection(db, 'classroom', 'main', 'records'));
+  const groups = new Map();
+  snap.docs.forEach(d => { const v = d.data(); if (!groups.has(v.key)) groups.set(v.key, []); groups.get(v.key).push(v); });
+  const byId = new Map(); let maxOrder = 0, sample = null;
+  groups.forEach((parts, key) => {
+    if (key === 'config') return;
+    parts.sort((a, b) => a.k - b.k); maxOrder = Math.max(maxOrder, Number(parts[0].order) || 0);
+    if (key.indexOf('student.') !== 0) return;
+    try { const o = JSON.parse(parts.map(p => p.data).join('')); byId.set(String(o.id), { key, n: parts.length, order: parts[0].order }); if (!sample) sample = o; } catch (e) {}
+  });
+  const split = t => { const out = []; for (let i = 0; i < t.length; i += 200000) out.push(t.slice(i, i + 200000)); return out.length ? out : ['']; };
+  const removed = [];
+  await runTransaction(db, async tx => {
+    const plans = [];
+    for (const o of ops) {
+      if (o.op === 'add') { plans.push({ o }); continue; }
+      const cur = byId.get(String(o.key)); if (!cur) throw new Error('칭찬밭에서 학생을 찾지 못했습니다: ' + o.name);
+      const parts = [];
+      for (let k = 0; k < cur.n; k++) { const s = await tx.get(recRef(cur.key, k)); if (!s.exists()) throw new Error('칭찬밭 자료가 그 사이 바뀌었습니다. [자료 새로 읽기] 뒤 다시 해 주세요.'); parts.push(s.data()); }
+      plans.push({ o, cur, obj: JSON.parse(parts.map(p => p.data).join('')), rev: Number(parts[0].rev) || 0, n: parts.length });
+    }
+    let order = maxOrder;
+    for (const pl of plans) {
+      const o = pl.o;
+      if (o.op === 'remove') { removed.push(pl.obj); for (let k = 0; k < pl.n; k++) tx.delete(recRef(pl.cur.key, k)); continue; }
+      let obj, key, ord, rev;
+      if (o.op === 'add') {
+        const id = Date.now() + Math.floor(Math.random() * 1000);
+        obj = { id, name: o.name, gender: o.gender || '', grade: sample ? sample.grade || '' : '', cls: sample ? sample.cls || '' : '', num: String(o.no || ''), speechCount: 0, roleDailyCheck: {}, morningDailyCheck: {}, angelCount: 0, coupons: {}, assignedRole1: '', assignedRole2: '', initialBoardLevel: 0, zeroWasteDailyCheck: {}, angelReasons: [], drawCountUsed: 0, homeworkCheck: {}, auto1DailyCheck: {}, auto2DailyCheck: {}, redCardCount: 0, redCardReasons: [], accumulatedPoints: 0, missionHistory: [], totalPraise: 0, totalRed: 0, rewardGauge: 0 };
+        key = 'student.' + encodeURIComponent(String(id)); ord = ++order; rev = 1;
+      } else {
+        obj = Object.assign(pl.obj, { name: o.name, num: String(o.no || '') }); if (o.gender) obj.gender = o.gender;
+        key = pl.cur.key; ord = pl.cur.order; rev = pl.rev + 1;
+      }
+      const parts = split(JSON.stringify(obj));
+      parts.forEach((data, k) => tx.set(recRef(key, k), { key, k, n: parts.length, order: ord, rev, data }));
+      if (pl.n) for (let k = parts.length; k < pl.n; k++) tx.delete(recRef(key, k));
+    }
+  });
+  return removed;
+}
+
+/** 원다이어리: 학생명부 표의 번호·이름·성별 칸만 고치고, 새 학생 줄을 넣거나, 학생 줄을 지움 (다른 칸·다른 표는 그대로) */
+export async function writeDiaryRoster(ops) {
+  const { db, auth } = FB.diary; const uid = auth.currentUser.uid;
+  const metaRef = doc(db, 'users', uid, 'book', 'meta'), cref = id => doc(db, 'users', uid, 'chunks', id);
+  const rid = () => { const a = '0123456789abcdefghijklmnopqrstuvwxyz', r = crypto.getRandomValues(new Uint8Array(24)); let s = ''; r.forEach(x => { s += a[x % 36]; }); return s; };
+  await runTransaction(db, async tx => {
+    const ms = await tx.get(metaRef); if (!ms.exists()) throw new Error('원다이어리 자료를 찾지 못했습니다.');
+    const meta = ms.data(), si = (meta.sheets || []).findIndex(s => s.name === '학생명부');
+    if (si < 0) throw new Error('원다이어리에 학생명부 표가 없습니다.');
+    const sh = meta.sheets[si], rows = [];
+    for (const id of sh.chunks) { const c = await tx.get(cref(id)); if (!c.exists()) throw new Error('원다이어리 자료 일부를 읽지 못했습니다. 다시 해 주세요.'); JSON.parse(c.data().d).forEach(r => rows.push(r)); }
+    const out = applyRosterOps(rows, ops);
+    const chunks = [], part = []; let size = 0;
+    out.forEach(r => { const t = JSON.stringify(r); if (part.length && size + t.length > 200000) { chunks.push('[' + part.join(',') + ']'); part.length = 0; size = 0; } part.push(t); size += t.length + 1; });
+    if (part.length) chunks.push('[' + part.join(',') + ']');
+    const ids = chunks.map(() => rid());
+    ids.forEach((id, i) => tx.set(cref(id), { d: chunks[i] }));
+    const sheets = meta.sheets.map((s, j) => j === si ? Object.assign({}, s, { chunks: ids, maxR: Math.max(Number(s.maxR) || 1000, out.length) }) : s);
+    tx.set(metaRef, Object.assign({}, meta, { rev: (Number(meta.rev) || 0) + 1, updatedAt: new Date().toISOString(), sheets }));
+    const keep = new Set(); sheets.forEach(s => (s.chunks || []).forEach(c => keep.add(c))); (meta.props || []).forEach(c => keep.add(c)); (meta.queue || []).forEach(c => keep.add(c));
+    sh.chunks.filter(c => !keep.has(c)).forEach(c => tx.delete(cref(c)));
+  });
+}
+/** 학생명부 표의 줄(저장 형식 그대로: 배열 또는 {v,f,b})에 바꾸기를 적용 — 시험하기 쉽게 따로 둠 */
+export function applyRosterOps(rows, ops) {
+  const V = r => (Array.isArray(r) ? r : ((r && r.v) || []));
+  const put = (r, v) => (Array.isArray(r) ? v : Object.assign({}, r, { v }));
+  const h = V(rows[0] || []).map(x => String(x === null || x === undefined ? '' : x));
+  const col = re => h.findIndex(x => re.test(x));
+  const cNo = col(/번호/), cName = col(/이름|성명/), cG = col(/성별/), cGr = col(/학년/), cCl = col(/^반$/);
+  if (cName < 0) throw new Error('원다이어리 학생명부 첫 줄에 "이름" 칸이 없습니다.');
+  const key = v => String(v || '').replace(/\d+\s*번/g, '').replace(/[^가-힣A-Za-z]/g, '');
+  const find = k => rows.findIndex((r, i) => i > 0 && key(V(r)[cName]) === key(k));
+  let out = rows.slice(); const drop = new Set();
+  ops.forEach(o => {
+    if (o.op === 'add') {
+      const first = V(out[1] || []), v = new Array(Math.max(h.length, cName + 1)).fill('');
+      if (cGr >= 0) v[cGr] = first[cGr] === undefined ? '' : first[cGr];
+      if (cCl >= 0) v[cCl] = first[cCl] === undefined ? '' : first[cCl];
+      if (cNo >= 0) v[cNo] = Number(o.no) || ''; v[cName] = o.name; if (cG >= 0) v[cG] = o.gender || '';
+      while (v.length && v[v.length - 1] === '') v.pop();
+      out.push(v); return;
+    }
+    const i = find(o.key); if (i < 0) throw new Error('원다이어리 학생명부에서 찾지 못했습니다: ' + o.key);
+    if (o.op === 'remove') { drop.add(i); return; }
+    const v = V(out[i]).slice(); while (v.length <= Math.max(cName, cNo, cG)) v.push('');
+    if (cNo >= 0) v[cNo] = Number(o.no) || v[cNo]; v[cName] = o.name; if (cG >= 0 && o.gender) v[cG] = o.gender;
+    out[i] = put(out[i], v);
+  });
+  out = out.filter((r, i) => !drop.has(i));
+  // 번호 순서로 (첫 줄 제목은 그대로)
+  if (cNo >= 0) { const body = out.slice(1); body.sort((a, b) => (Number(V(a)[cNo]) || 999) - (Number(V(b)[cNo]) || 999)); out = [out[0]].concat(body); }
+  return out;
+}

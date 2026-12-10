@@ -8,6 +8,10 @@ export const M = {
 
 export const SUBJECTS = ['국어', '도덕', '수학', '사회', '과학', '음악', '미술', '체육', '영어', '학교자율'];
 
+/** 자료 연결 스위치 (기초데이터 → 자료 연결 지도). 끈 연결이면 false. id = '자료>쓰는 곳' */
+export function flowOn(id) { const off = (M.settings && M.settings.flowsOff) || {}; return !off[id]; }
+const fo = (src, ctx) => !ctx || flowOn(src + '>' + ctx);
+
 /* 교과 평가계획 (학기·교과·단원·평가내용·성취기준·상중하 기준) — 탭으로 구분된 표를 읽음 */
 export function parsePlanTsv(text) {
   const rows = String(text || '').split(/\r?\n/).map(l => l.split('\t'));
@@ -24,6 +28,7 @@ export function parsePlanTsv(text) {
   }));
 }
 export function plansFor(subj, sem) {
+  if (!flowOn('t.plan>subj')) return [];
   return (M.plans || []).filter(p => p.subj === subj && (!sem || sem === '전체' || p.sem === sem));
 }
 /** 평어에 평가 활동이 들어갔는지 대략 확인 (평가내용의 핵심 낱말이 문장에 있는지) */
@@ -77,6 +82,7 @@ export function inYear(d) {
 
 /* ---------------- 명부 ---------------- */
 function rosterFromDiary() {
+  if (!flowOn('d.roster>roster')) return [];
   const rows = (M.diary && M.diary.sheets['학생명부']) || [];
   if (rows.length < 2) return [];
   const h = rows[0].map(str);
@@ -87,7 +93,7 @@ function rosterFromDiary() {
   }).map((r, i) => ({ no: Number(r[no]) || i + 1, name: str(r[ni]).trim(), gender: gi >= 0 ? str(r[gi]) : '' }));
 }
 function rosterFromPraise() {
-  if (!M.praise) return [];
+  if (!M.praise || !flowOn('p.roster>roster')) return [];
   return M.praise.students.map((s, i) => { const sp = splitNo(s.name); return { no: Number(s.num) || sp.no || i + 1, name: sp.name, gender: s.gender || '' }; }).filter(s => nameKey(s.name));
 }
 /** 진짜 명부: 원다이어리 학생명부 + 칭찬밭 학생 (이름이 같으면 한 명). 포트폴리오 이름으로는 만들지 않음(학생이 직접 써서 제각각이라) */
@@ -133,8 +139,8 @@ export function autoLink() {
 function rawNames() {
   const out = [];
   const add = (src, n) => { const v = str(n).trim(); if (v && !out.some(o => o.src === src && nameKey(o.name) === nameKey(v))) out.push({ src, name: v }); };
-  if (M.praise) M.praise.students.forEach(s => add('칭찬밭', s.name));
-  if (M.pf) M.pf.works.filter(w => inYear(w.date)).forEach(w => add('포트폴리오', w.name));
+  if (M.praise && flowOn('p.roster>roster')) M.praise.students.forEach(s => add('칭찬밭', s.name));
+  if (M.pf && flowOn('f.names>roster')) M.pf.works.filter(w => inYear(w.date)).forEach(w => add('포트폴리오', w.name));
   if (M.diary) (M.diary.sheets['관찰일지_DB'] || []).slice(1).forEach(r => str(r[1]).split(',').forEach(n => add('원다이어리 관찰일지', n)));
   return out;
 }
@@ -165,6 +171,7 @@ function subjName(n) { const k = String(n || '').replace(/[\s\d교시.()]/g, '')
 /** 행사 날(과 전날) 알림장에서 그 행사 이야기가 나오는 줄 (개별 학생 안내 칸은 쓰지 않음) */
 const GENERIC = /^(행사|교육|활동|운영|실시|학교|학년|학급|전교생|체험|의날|날|주간|안내|참여|프로그램)$/;
 export function noticeFor(e) {
+  if (!flowOn('d.notice>chang')) return [];
   if (!e || !/^\d{4}-\d{2}-\d{2}$/.test(String(e.date || ''))) return [];
   const kws = String(e.title || '').replace(/[()\[\]·,:\-–]/g, ' ').split(/\s+/).map(w => w.replace(/(의|을|를|과|와|및)$/, '')).filter(w => w.length >= 2 && !GENERIC.test(w));
   if (!kws.length) return [];
@@ -179,15 +186,15 @@ export function noticeFor(e) {
   });
   return out.slice(0, 4);
 }
-export function lessonsBySubject() {
+export function lessonsBySubject(ctx) {
   const out = {}, seen = new Set();
   const add = (date, subj, text) => {
     subj = subjName(subj); text = str(text).trim(); if (!date || !subj || !text) return;
     const k = date + subj + text.replace(/\s/g, ''); if (seen.has(k)) return; seen.add(k);
     (out[subj] = out[subj] || []).push({ date, text });
   };
-  sheet('주간/일일기록_DB').slice(1).forEach(r => { if (inYear(r[0])) add(ymd(r[0]), r[2], r[3]); });
-  sheet('알림장_DB').slice(1).forEach(r => {
+  if (fo('d.lessons', ctx)) sheet('주간/일일기록_DB').slice(1).forEach(r => { if (inYear(r[0])) add(ymd(r[0]), r[2], r[3]); });
+  if (fo('d.notice', ctx)) sheet('알림장_DB').slice(1).forEach(r => {
     if (!inYear(r[0])) return;
     const d = ymd(r[0]), lines = str(r[8]).split(/\r?\n/);
     const i = lines.findIndex(l => /^#\s*오늘은/.test(l.trim())); if (i < 0) return;
@@ -216,6 +223,7 @@ function memoDate(text, fallback) {
 }
 /** 교무메모에서 "전입"과 학생 이름이 함께 있는 메모를 찾아 전입일을 추정 */
 export function memoTransfer(st) {
+  if (!flowOn('d.memo>roster')) return null;
   const names = [st.name].concat(st.aliases || []).map(n => str(n).trim()).filter(n => n.length >= 2);
   const given = nameKey(st.name).length === 3 ? nameKey(st.name).slice(1) : '';
   for (const r of sheet('교무메모_DB').slice(1)) {
@@ -239,14 +247,15 @@ export function beforeTransfer(when, tdate) {
   if (!nums.length) return false;
   return Math.max(...nums.map(monthOrder)) < monthOrder(Number(tdate.slice(5, 7)));
 }
-export function attendanceOf(st) {
+export function attendanceOf(st, ctx) {
+  if (!fo('d.att', ctx)) return [];
   const m = matcher(st);
   return sheet('출결_DB').slice(1).filter(r => m(r[1]) && inYear(r[0])).map(r => ({
     date: ymd(r[0]), end: ymd(r[6]) || ymd(r[0]), status: str(r[2]).trim(), reason: str(r[3]).trim(), days: Number(r[7]) || 1
   }));
 }
 export function absentOn(st, date) {
-  return attendanceOf(st).some(a => /결석/.test(a.status) && date >= a.date && date <= a.end);
+  return attendanceOf(st, 'chang').some(a => /결석/.test(a.status) && date >= a.date && date <= a.end);
 }
 
 /* ---------------- 칭찬밭 ---------------- */
@@ -262,15 +271,15 @@ function countTrue(map) {
 }
 
 /* ---------------- 학생 1명의 1년 자료 ---------------- */
-export function collect(st) {
-  const m = matcher(st);
-  const E = { obs: [], att: attendanceOf(st), uni: [], aiOld: null, p: null, works: [], ev: [] };
-  sheet('관찰일지_DB').slice(1).forEach((r, i) => {
+export function collect(st, ctx) {
+  const m = matcher(st), on = k => fo(k, ctx);
+  const E = { obs: [], att: attendanceOf(st, ctx), uni: [], aiOld: null, p: null, works: [], ev: [] };
+  if (on('d.obs')) sheet('관찰일지_DB').slice(1).forEach((r, i) => {
     const who = str(r[1]).split(',').map(x => x.trim());
     if (who.some(m) && inYear(r[0])) E.obs.push({ id: 'o:' + (str(r[3]) || i), date: ymd(r[0]), text: str(r[2]).trim(), group: who.length > 1 });
   });
   let uniHeads = {}; try { uniHeads = JSON.parse((M.diary && M.diary.settings.hk_uni_headers) || '{}') || {}; } catch (e) {}
-  sheet('범용기록_DB').slice(1).forEach((r, i) => {
+  if (on('d.uni')) sheet('범용기록_DB').slice(1).forEach((r, i) => {
     if (!m(r[4])) return;
     const topic = str(r[2]).trim(), hs = uniHeads[topic] || [], parts = [];
     for (let c = 0; c < 20; c++) { const v = str(r[6 + c]).trim(); if (v) parts.push((str(hs[c]).trim() || '칸' + (c + 1)) + ': ' + v); }
@@ -280,32 +289,33 @@ export function collect(st) {
   });
   const ai = sheet('AI평가_DB'); let heads = [];
   try { heads = JSON.parse((M.diary && M.diary.settings.hk_ai_headers) || '[]') || []; } catch (e) {}
-  const ar = ai.slice(1).find(r => m(r[0]));
+  const ar = on('d.ai') ? ai.slice(1).find(r => m(r[0])) : null;
   if (ar) {
     const ops = []; for (let k = 1; k <= 10; k++) { const t = str(ar[k]).trim(); if (t) ops.push({ id: 'op:' + k, label: str(heads[k - 1]).trim() || ('의견' + k), text: t }); }
     E.aiOld = { ops, text: str(ar[11]).trim() };
   }
-  const p = praiseOf(st);
+  const p = ['p.angel', 'p.roles', 'p.missions', 'p.red'].some(on) ? praiseOf(st) : null;
   if (p) {
     const cfg = (M.praise && M.praise.config) || {};
-    const angel = (p.angelReasons || []).filter(a => inYear(a.date)).map((a, i) => ({ id: 'a:' + (a.id || i), date: ymd(a.date), text: str(a.reason) + (a.note ? ' (' + a.note + ')' : '') }));
-    const red = (p.redCardReasons || []).filter(a => a && inYear(a.date)).map((a, i) => ({ id: 'r:' + (a.id || i), date: ymd(a.date), text: str(a.reason || a.text || a) + (a.note ? ' (' + a.note + ')' : '') }));
-    const mis = {}; (p.missionHistory || []).filter(x => inYear(x.date)).forEach(x => { const k = str(x.category || '미션'); (mis[k] = mis[k] || []).push(str(x.title)); });
-    const roles = []; (p.roleLog || []).forEach((r, i) => { if (r.role) roles.push({ id: 'role:' + i, text: r.role + (r.from ? ' (' + r.from + (r.to ? '~' + r.to : '~') + ')' : '') }); });
-    [p.assignedRole1, p.assignedRole2].forEach((r, i) => { if (r && !roles.some(x => x.text.indexOf(r) === 0)) roles.push({ id: 'role:now' + i, text: r + ' (현재)' }); });
-    const hw = Object.keys(p.homeworkCheck || {}).filter(k => p.homeworkCheck[k]).length, hwT = (cfg.homeworkList || []).length;
+    const angel = !on('p.angel') ? [] : (p.angelReasons || []).filter(a => inYear(a.date)).map((a, i) => ({ id: 'a:' + (a.id || i), date: ymd(a.date), text: str(a.reason) + (a.note ? ' (' + a.note + ')' : '') }));
+    const red = !on('p.red') ? [] : (p.redCardReasons || []).filter(a => a && inYear(a.date)).map((a, i) => ({ id: 'r:' + (a.id || i), date: ymd(a.date), text: str(a.reason || a.text || a) + (a.note ? ' (' + a.note + ')' : '') }));
+    const mis = {}, onM = on('p.missions'); (onM ? p.missionHistory || [] : []).filter(x => inYear(x.date)).forEach(x => { const k = str(x.category || '미션'); (mis[k] = mis[k] || []).push(str(x.title)); });
+    const roles = [], onR = on('p.roles'); (onR ? p.roleLog || [] : []).forEach((r, i) => { if (r.role) roles.push({ id: 'role:' + i, text: r.role + (r.from ? ' (' + r.from + (r.to ? '~' + r.to : '~') + ')' : '') }); });
+    (onR ? [p.assignedRole1, p.assignedRole2] : []).forEach((r, i) => { if (r && !roles.some(x => x.text.indexOf(r) === 0)) roles.push({ id: 'role:now' + i, text: r + ' (현재)' }); });
+    const hw = !onM ? 0 : Object.keys(p.homeworkCheck || {}).filter(k => p.homeworkCheck[k]).length, hwT = (cfg.homeworkList || []).length;
     E.p = {
       angel, red, roles,
       missions: Object.keys(mis).map(k => ({ id: 'm:' + k, text: k + ' ' + mis[k].length + '회' + (mis[k].length ? ' (예: ' + Array.from(new Set(mis[k])).slice(0, 3).join(', ') + ')' : '') })),
-      speech: Number(p.speechCount) || 0, angelCount: Number(p.angelCount) || angel.length, points: Number(p.accumulatedPoints) || 0,
-      morning: countTrue(p.morningDailyCheck), roleCheck: countTrue(p.roleDailyCheck), zero: countTrue(p.zeroWasteDailyCheck),
-      homework: { n: hw, t: Math.max(hwT, hw) }
+      speech: onM ? Number(p.speechCount) || 0 : 0, angelCount: on('p.angel') ? Number(p.angelCount) || angel.length : 0, points: onM ? Number(p.accumulatedPoints) || 0 : 0,
+      morning: countTrue(onM ? p.morningDailyCheck : null), roleCheck: countTrue(onR ? p.roleDailyCheck : null), zero: countTrue(onM ? p.zeroWasteDailyCheck : null),
+      homework: { n: hw, t: onM ? Math.max(hwT, hw) : 0 }
     };
   }
   E.daily = [];
-  Object.keys(M.daily || {}).sort().forEach(d => ((M.daily[d] || {}).items || []).forEach(it => { if (it.sid === st.id && it.on !== false && inYear(d)) E.daily.push(Object.assign({ date: d }, it)); }));
-  E.counsel = counselItems(((M.drafts || {})[st.id] || {}).counsel);
-  if (M.pf) E.works = M.pf.works.filter(w => m(w.name) && inYear(w.date || (w.createdAt && new Date(w.createdAt).toISOString()))).sort((a, b) => str(a.date).localeCompare(str(b.date)));
+  if (on('t.daily')) Object.keys(M.daily || {}).sort().forEach(d => ((M.daily[d] || {}).items || []).forEach(it => { if (it.sid === st.id && it.on !== false && inYear(d)) E.daily.push(Object.assign({ date: d }, it)); }));
+  E.counsel = !on('t.counsel') ? [] : counselItems(((M.drafts || {})[st.id] || {}).counsel);
+  if (M.pf && on('f.works')) E.works = M.pf.works.filter(w => m(w.name) && inYear(w.date || (w.createdAt && new Date(w.createdAt).toISOString()))).sort((a, b) => str(a.date).localeCompare(str(b.date)));
+  if (!on('f.evals')) E.works = E.works.map(w => Object.assign({}, w, { eval: '' }));
   return E;
 }
 
@@ -425,7 +435,7 @@ export function demoData() {
       photos: [svg(c[2].slice(0, 6), ['#6a9f8e', '#b7892d', '#2f5677', '#8a5a7a'][j])], createdAt: 0, ts: '', compliments: (i + j) % 2 ? [{ writer: '친구', text: '멋져요', date: '', at: 0 }] : [],
       eval: j === 3 && i < 4 ? '작품 속 인물의 마음을 자신의 경험과 연결하여 깊이 있게 표현함.' : '', date: c[1], title: c[2], subject: c[3], category: '' });
   }));
-  M.pf = { classes: cls.map(c => ({ id: c[0], date: c[1], title: c[2], subject: c[3] })), works, categories: [], geminiKey: '' };
+  M.pf = { classes: cls.map(c => ({ id: c[0], date: c[1], title: c[2], subject: c[3] })), works, roster: names.slice(0, -1).map((n, i) => ({ no: i + 1, name: n })), categories: [], geminiKey: '' };
 }
 
 /* 교육과정 자료 묶음(JSON): 평가계획 + 단원별 주요 활동 + 창체 운영계획 + 창체·행발 평가 지침 */
@@ -435,6 +445,7 @@ export function parseCurriculum(text) {
   return { plans: j.plansTsv ? parsePlanTsv(j.plansTsv) : (j.plans || []), curr: { units: j.units || [], chang: j.chang || [], guides: j.guides || {} } };
 }
 export function unitsFor(subj, sem) {
+  if (!flowOn('t.plan>subj')) return [];
   return ((M.curr && M.curr.units) || []).filter(u => u.subj === subj && (!sem || sem === '전체' || u.sem === sem));
 }
 /** 교육과정 창체 계획의 '7.14.(화)' 같은 시기를 학년도 날짜로 */

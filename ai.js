@@ -1,7 +1,7 @@
 /* =====================================================================
  * ai.js : AI 초안 작성 (학생 이름은 보내지 않음), 기재요령 점검, 글자 수
  * ===================================================================== */
-import { M, nameKey } from './model.js';
+import { M, nameKey, flowOn } from './model.js';
 import { bankLines } from './subjsrc.js';
 
 export const DEFAULT_FORBIDDEN = [
@@ -54,13 +54,15 @@ export function mask(text, target) {
 }
 
 /* ---------- AI 호출 ---------- */
+const pfKey = () => (flowOn('f.key>ai') && M.pf && M.pf.geminiKey) || '';
+const diaryKey = () => (flowOn('d.key>ai') && M.diary && M.diary.settings && M.diary.settings.hk_api_key) || '';
 export function apiKey() {
-  return String(M.settings.apiKey || (M.pf && M.pf.geminiKey) || (M.diary && M.diary.settings && M.diary.settings.hk_api_key) || '').trim();
+  return String(M.settings.apiKey || pfKey() || diaryKey() || '').trim();
 }
 export function keySource() {
   if (String(M.settings.apiKey || '').trim()) return '통합앱 설정';
-  if (M.pf && M.pf.geminiKey) return '포트폴리오 설정에서 가져옴';
-  if (M.diary && M.diary.settings && M.diary.settings.hk_api_key) return '원다이어리 설정에서 가져옴';
+  if (pfKey()) return '포트폴리오 설정에서 가져옴';
+  if (diaryKey()) return '원다이어리 설정에서 가져옴';
   return '';
 }
 const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];

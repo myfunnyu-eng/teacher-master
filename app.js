@@ -1,8 +1,9 @@
 /* =====================================================================
  * app.js : 화면 (트리 메뉴 · 기초데이터 · 앱별 방 · 연말 종합)
  * ===================================================================== */
-import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store } from './data.js';
-import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder, parseGradeSheets, xlCovered, splitCounsel, noticeFor } from './model.js';
+import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store, writePfRoster, writePraiseRoster, writeDiaryRoster, applyRosterOps } from './data.js';
+import * as FL from './flow.js';
+import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder, parseGradeSheets, xlCovered, splitCounsel, noticeFor, flowOn, splitNo } from './model.js';
 import * as AI from './ai.js';
 import * as DY from './daily.js';
 import { buildPrompts } from './prompts.js';
@@ -90,7 +91,7 @@ async function loadSources(popup) {
 }
 async function connectOne(k) {
   if (M.demoMode) return toast('체험 모드에서는 실제 앱에 연결하지 않습니다.');
-  try { busy(k === 'diary' ? '원다이어리 연결 중...' : '칭찬밭 연결 중...', 50); await connectSource(k, true); M[k] = k === 'diary' ? await loadDiary() : await loadPraise(); delete M.errors[k]; await syncRoster(); toast('연결했습니다.'); }
+  try { busy(k === 'diary' ? '원다이어리 연결 중...' : '칭찬밭 연결 중...', 50); await connectSource(k, true); M[k] = k === 'diary' ? await loadDiary() : await loadPraise(); delete M.errors[k]; await syncRoster(); await ensureSeen(); toast('연결했습니다.'); }
   catch (e) { M.errors[k] = e.code === 'auth/popup-blocked' ? '팝업 차단됨' : (e.code || e.message); toast('연결 실패: ' + M.errors[k], 5000); }
   busy(null); render();
 }
@@ -108,7 +109,19 @@ async function loadYear() {
   M.xlBank = (y && y.xlBank) || {};
   M.xlMeta = (y && y.xlMeta) || {};
   M.daily = await store.list('tm/y' + M.year + '/daily');
+  M.seen = (y && y.seen) || {};
   await syncRoster();
+  await ensureSeen();
+}
+/** 처음 연결한 자료는 지금 상태를 '확인함'으로 둠 (다음부터 바뀐 것만 알림) */
+async function ensureSeen() {
+  if (M.homeYear && M.year !== M.homeYear) return;
+  const snap = FL.snapshot(); let add = false; M.seen = M.seen || {};
+  Object.keys(snap).forEach(k => { if (!M.seen[k]) { M.seen[k] = snap[k]; add = true; } });
+  if (add) await saveYear({ seen: M.seen }).catch(e => console.warn('seen', e.message));
+}
+async function markSeen(ids) {
+  const snap = FL.snapshot(ids); M.seen = Object.assign(M.seen || {}, snap); await saveYear({ seen: M.seen }); toast('확인함으로 표시했습니다.');
 }
 /** 명부가 비었으면 원다이어리·칭찬밭으로 만들고, 다른 앱의 비슷한 이름(번호 붙은 이름, 오타, 이름만)을 자동으로 잇기 */
 async function syncRoster() {
@@ -186,7 +199,7 @@ function renderSide() {
     <li><a href="#home"${on('home')}>🏠 한눈에 보기</a></li>
     <li><a href="#year/record"${on('year', 'record')}>📒 학생 기록 보기 (상담용)</a></li>
     <li><a href="#base/roster"${on('base')}><span class="num">1</span>기초데이터</a>
-      <ul><li><a href="#base/roster"${on('base', 'roster')}>학생 명부</a></li><li><a href="#base/plan"${on('base', 'plan')}>교육과정 · 평가계획</a></li><li><a href="#base/counsel"${on('base', 'counsel')}>상담 기록</a></li><li><a href="#base/settings"${on('base', 'settings')}>연결 · 설정</a></li><li><a href="#base/bank"${on('base', 'bank')}>문장 은행</a></li></ul></li>
+      <ul><li><a href="#base/roster"${on('base', 'roster')}>학생 명부</a></li><li><a href="#base/flow"${on('base', 'flow')}>자료 연결 지도${(() => { const n = Object.values(FL.changes()).reduce((a, c) => a + FL.changeCount(c), 0); return n ? ' <span class="tag gold" style="margin-left:auto">' + n + '</span>' : ''; })()}</a></li><li><a href="#base/plan"${on('base', 'plan')}>교육과정 · 평가계획</a></li><li><a href="#base/counsel"${on('base', 'counsel')}>상담 기록</a></li><li><a href="#base/settings"${on('base', 'settings')}>연결 · 설정</a></li><li><a href="#base/bank"${on('base', 'bank')}>문장 은행</a></li></ul></li>
     <li><a href="#diary"${on('diary')}><span class="num">2</span>원다이어리${st('diary')}</a></li>
     <li><a href="#praise"${on('praise')}><span class="num">3</span>칭찬밭${st('praise')}</a></li>
     <li><a href="#portfolio"${on('portfolio')}><span class="num">4</span>포트폴리오${st('pf')}</a></li>
@@ -204,7 +217,7 @@ function renderSide() {
   </ul>
   <div class="foot">${esc(M.demoMode ? '체험 모드 (가상 자료)' : (user && user.email) || '')}<br>
     <button id="reloadBtn" style="margin-top:6px">자료 새로 읽기</button> ${M.demoMode ? '<button onclick="location.href=location.pathname">체험 끝내기</button>' : '<button id="logoutBtn">로그아웃</button>'}</div>`;
-  $('reloadBtn').onclick = async () => { if (M.demoMode) { demoData(); render(); return; } busy('세 앱의 자료를 다시 읽는 중...', 40); await loadSources(false); await syncRoster(); busy(null); render(); toast('새로 읽었습니다.'); };
+  $('reloadBtn').onclick = async () => { if (M.demoMode) { demoData(); render(); return; } busy('세 앱의 자료를 다시 읽는 중...', 40); await loadSources(false); await syncRoster(); await ensureSeen(); busy(null); render(); toast('새로 읽었습니다.'); };
   $('yrSel').onchange = async () => { const y = Number($('yrSel').value); busy(y + '학년도 기록을 읽는 중...', 50); M.year = y; try { await loadYear(); } catch (e) { toast(e.message, 5000); } busy(null); render(); toast(y + '학년도 기록입니다.' + (y !== (M.homeYear || y) ? ' 원다이어리·칭찬밭·포트폴리오에 그해 자료가 남아 있을 때만 보입니다.' : ''), 5000); };
   if ($('logoutBtn')) $('logoutBtn').onclick = () => logoutAll().then(() => location.reload());
 }
@@ -237,6 +250,7 @@ function vHome(el) {
     ${src('pf', '📁 포트폴리오', M.pf ? '수업 ' + M.pf.classes.length + '개 · 작품 ' + M.pf.works.length + '개' : '')}
     <p class="small muted" style="margin:8px 0 0">통합앱은 세 앱의 자료를 <b>읽기만</b> 합니다. 원래 앱의 자료는 바뀌지 않습니다. 통합앱에서 만든 평어는 따로 저장됩니다.</p>
   </div>
+  ${(() => { const ch = FL.changes(), ks = Object.keys(ch); return `<div class="card"><h3>자료 변화 <span class="tag ${ks.length ? 'gold' : ''}">${ks.reduce((a, k) => a + FL.changeCount(ch[k]), 0)}</span></h3>${ks.length ? '<p class="small muted" style="margin:0 0 6px">지난번 확인한 뒤 다른 앱에서 바뀐 자료입니다.</p>' + ks.map(k => { const s = FL.srcById(k), a = FL.APPS.find(x => x.k === s.app); return `<div class="small">${a.icon} ${a.name} › ${esc(s.menu)} — ${ch[k].add.length ? '새로 ' + ch[k].add.length + ' ' : ''}${ch[k].chg.length ? '바뀜 ' + ch[k].chg.length + ' ' : ''}${ch[k].del.length ? '없어짐 ' + ch[k].del.length : ''}</div>`; }).join('') : '<p class="small muted" style="margin:0">지난번 확인한 뒤 바뀐 자료가 없습니다.</p>'}<div class="row" style="margin-top:8px"><a class="btn sm" href="#base/flow">자료 연결 지도 보기</a></div></div>`; })()}
   <div class="card"><h3>연말 종합 순서 안내</h3>
     <ol style="margin:0;padding-left:20px;line-height:1.9">
       <li><a href="#base/roster">학생 명부</a>에서 세 앱의 이름이 잘 이어졌는지 확인합니다.</li>
@@ -254,6 +268,7 @@ function vBase(el) {
   if (route.b === 'bank') return vBank(el);
   if (route.b === 'plan') return vPlan(el);
   if (route.b === 'counsel') return vCounsel(el);
+  if (route.b === 'flow') return vFlow(el);
   head(el, '학생 명부', '세 앱의 자료를 이어 주는 기준입니다. 이름이 다르게 적힌 경우 "다른 이름"에 넣어 주세요.',
     `<button class="btn" id="tidy">명부 정리하기</button><button class="btn" id="rebuild">원다이어리 명부로 다시 만들기</button><button class="btn" id="addSt">학생 추가</button><button class="btn pri" id="saveR">저장</button>`);
   const rows = M.roster.map((s, i) => `<tr><td style="width:70px"><input type="number" value="${s.no}" data-i="${i}" data-f="no"></td>
@@ -267,7 +282,9 @@ function vBase(el) {
   if (bloat) el.insertAdjacentHTML('beforeend', `<div class="note gold" style="margin-bottom:14px">명부에 <b>${M.roster.length}명</b>이 있지만 원다이어리·칭찬밭 기준 학생은 <b>${bloat}명</b>입니다. 포트폴리오에 학생이 직접 쓴 이름(번호 붙은 이름, 오타, 이름만 쓴 것 등)이 따로 들어간 것 같습니다. <button class="btn sm pri" id="tidy2">명부 정리하기</button></div>`);
   el.insertAdjacentHTML('beforeend', `<div class="card"><table class="t"><thead><tr><th>번호</th><th>이름</th><th>성별</th><th>전입일</th><th>다른 이름(쉼표로 구분)</th><th>연결된 자료</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="empty">명부가 비어 있습니다. [원다이어리 명부로 다시 만들기]를 눌러 주세요.</td></tr>'}</tbody></table></div>
   <div class="card"><h3>명부와 이어지지 않은 이름 <span class="tag ${un.length ? 'gold' : ''}">${un.length}</span></h3>
-  ${un.length ? '<p class="small muted">오타, 별명, 전학생일 수 있습니다. 학생을 고르면 그 학생의 "다른 이름"으로 붙습니다.</p>' + un.map((u, i) => `<div class="row" style="margin:5px 0"><span class="tag gray">${esc(u.src)}</span><b>${esc(u.name)}</b>${u.count ? ' <span class="small muted">작품 ' + u.count + '개</span>' : ''}<span class="sp"></span><select data-un="${i}" style="width:180px"><option value="">학생 선택...</option>${M.roster.map(s => '<option value="' + s.id + '">' + s.no + '. ' + esc(s.name) + '</option>').join('')}</select><button class="btn sm" data-ign="${i}" title="다른 반·시험용 이름 등은 목록에서 숨깁니다">무시</button></div>`).join('') : '<p class="muted small">모든 이름이 명부와 이어져 있습니다. 👍</p>'}</div>`);
+  ${un.length ? '<p class="small muted">다른 앱에 있는데 명부의 누구와도 이어지지 않은 이름입니다. 새 학생(전입생)이면 <b>명부에 넣기</b>, 오타·별명이면 <b>다른 학생으로 연결</b>(그 학생의 "다른 이름"으로 붙음), 다른 반·시험용 이름이면 <b>무시</b>를 고르세요.</p>' + un.map((u, i) => `<div class="row" style="margin:5px 0"><span class="tag gray">${esc(u.src)}</span><b>${esc(u.name)}</b>${u.count ? ' <span class="small muted">작품 ' + u.count + '개</span>' : ''}<span class="sp"></span><button class="btn sm pri" data-addun="${i}" title="새 학생으로 명부에 넣습니다">명부에 넣기</button><select data-un="${i}" style="width:190px"><option value="">다른 학생으로 연결...</option>${M.roster.map(s => '<option value="' + s.id + '">' + s.no + '. ' + esc(s.name) + '</option>').join('')}</select><button class="btn sm" data-ign="${i}" title="다른 반·시험용 이름 등은 목록에서 숨깁니다">무시</button></div>`).join('') : '<p class="muted small">모든 이름이 명부와 이어져 있습니다. 👍</p>'}
+  ${(M.ignoreNames || []).length ? `<details style="margin-top:8px"><summary class="small muted">무시한 이름 ${M.ignoreNames.length}개</summary>${M.ignoreNames.map((n, i) => `<span class="tag gray" style="margin:4px 4px 0 0">${esc(n)} <a href="javascript:void 0" data-unign="${i}" title="다시 보이게">되돌리기</a></span>`).join('')}</details>` : ''}</div>
+  ${rosterSyncHtml()}`);
   el.querySelectorAll('input[data-f]').forEach(inp => inp.onchange = () => {
     const s = M.roster[inp.dataset.i], f = inp.dataset.f;
     s[f] = f === 'no' ? Number(inp.value) || 0 : f === 'aliases' ? inp.value.split(',').map(x => x.trim()).filter(Boolean) : inp.value.trim();
@@ -278,6 +295,16 @@ function vBase(el) {
     s.aliases = (s.aliases || []).concat(un[sel.dataset.un].name); saveRoster(); render();
   });
   el.querySelectorAll('[data-ign]').forEach(b => b.onclick = async () => { M.ignoreNames = (M.ignoreNames || []).concat(un[b.dataset.ign].name); await saveYear({ ignoreNames: M.ignoreNames }); render(); });
+  el.querySelectorAll('[data-unign]').forEach(b => b.onclick = async () => { M.ignoreNames.splice(Number(b.dataset.unign), 1); await saveYear({ ignoreNames: M.ignoreNames }); render(); });
+  el.querySelectorAll('[data-addun]').forEach(b => b.onclick = async () => {
+    const u = un[b.dataset.addun], sp = splitNo(u.name), name = sp.name.trim();
+    const no = prompt(name + ' 학생을 명부에 넣습니다. 번호를 확인해 주세요.', String(sp.no || (Math.max(0, ...M.roster.map(x => Number(x.no) || 0)) + 1)));
+    if (no === null) return;
+    const st = { id: 's' + Date.now().toString(36), no: Number(no) || 0, name, gender: '', aliases: nameKey(u.name) !== nameKey(name) || u.name.trim() !== name ? [u.name.trim()] : [] };
+    M.roster.push(st); M.roster.sort((a, c) => a.no - c.no); await saveRoster(true);
+    toast(name + ' 학생을 명부에 넣었습니다.' + (FL.SRC.some(x => x.sync && FL.syncMode(x.sync) === 'two') ? ' 아래 "다른 앱 명부와 맞추기"에서 다른 앱에도 보낼 수 있습니다.' : ''), 5000); render();
+  });
+  bindRosterSync(el);
   const tidy = async () => {
     if (!sourceRoster().length) return toast('원다이어리나 칭찬밭을 먼저 연결해 주세요. 그 명부를 기준으로 정리합니다.', 5000);
     if (!confirm('원다이어리·칭찬밭 명부(' + sourceRoster().length + '명)를 기준으로 명부를 정리합니다. 번호가 붙은 이름, 오타, 이름만 쓴 것은 비슷한 학생의 "다른 이름"으로 합칩니다. 만든 평어 초안은 지워지지 않습니다. 진행할까요?')) return;
@@ -285,7 +312,11 @@ function vBase(el) {
     toast(r.before + '명 → ' + r.after + '명으로 정리했습니다.' + (r.dropped.length ? ' 어느 학생인지 못 찾아 명부에서 뺀 이름: ' + r.dropped.join(', ') + ' (실제 학생이면 [학생 추가]로 넣어 주세요)' : ''), 9000); render();
   };
   $('tidy').onclick = tidy; if ($('tidy2')) $('tidy2').onclick = tidy;
-  $('saveR').onclick = () => { M.roster.sort((a, b) => a.no - b.no); saveRoster(); render(); };
+  $('saveR').onclick = async () => {
+    M.roster.sort((a, b) => a.no - b.no); await saveRoster(); render();
+    const n = ['diary', 'praise', 'pf'].filter(a => FL.syncMode(a) === 'two').reduce((t, a) => t + ((FL.rosterDiff(a) || []).length), 0);
+    if (n) { toast('명부를 저장했습니다. 양방향으로 이은 앱의 명부와 다른 곳이 ' + n + '곳 있습니다. 아래에서 보낼 것을 골라 주세요.', 7000); const r = $('rsync'); if (r) r.scrollIntoView({ behavior: 'smooth' }); }
+  };
   $('addSt').onclick = () => { M.roster.push({ id: 's' + Date.now().toString(36), no: M.roster.length + 1, name: '', gender: '', aliases: [] }); render(); };
   $('rebuild').onclick = () => {
     if (M.roster.length && !confirm('지금 명부를 원다이어리(또는 칭찬밭) 명부로 다시 만듭니다. 이름이 같은 학생은 기존 연결과 초안이 그대로 이어집니다. 진행할까요?')) return;
@@ -754,6 +785,8 @@ function vYear(el) {
   const b = route.b || 'record';
   head(el, '연말 종합', '세 앱의 1년 기록을 학생별로 모아 평어와 성장 기록을 만듭니다.');
   el.insertAdjacentHTML('beforeend', `<div class="tabs">${tabs.map(t => `<a href="#year/${t[0]}" class="${t[0] === b ? 'on' : ''}">${t[1]}</a>`).join('')}</div><div id="yv"></div>`);
+  const chg = ['record', 'subj', 'chang', 'haeng', 'album'].includes(b) ? FL.changesFor(b) : [];
+  if (chg.length) $('yv').insertAdjacentHTML('beforebegin', `<div class="note" style="margin-bottom:12px">📌 지난번 확인한 뒤 바뀐 자료가 있습니다: ${chg.map(x => esc(FL.APPS.find(a => a.k === x.s.app).name + ' › ' + x.s.menu) + ' ' + FL.changeCount(x.c) + '건').join(', ')}. 이미 쓴 평어에 반영할지 살펴보세요. <a href="#base/flow">무엇이 바뀌었는지 보기</a></div>`);
   if (!M.roster.length) { $('yv').innerHTML = '<div class="card empty">학생 명부가 비어 있습니다. <a href="#base/roster">기초데이터 → 학생 명부</a>를 먼저 만들어 주세요.</div>'; return; }
   ({ record: yRecord, subj: ySubj, chang: yChang, haeng: yHaeng, album: yAlbum, close: yClose }[b] || yRecord)($('yv'));
 }
@@ -808,7 +841,7 @@ AI.setManualHandler((prompt, wantJson) => new Promise((resolve, reject) => {
 /* ---------- 학생별 1년 기록 ---------- */
 function yRecord(el) {
   studentSplit(el, '', (box, st) => {
-    const E = collect(st), items = [];
+    const E = collect(st, 'record'), items = [];
     E.obs.forEach(o => items.push({ d: o.date, k: '관찰', t: o.text, c: '' }));
     if (E.p) { E.p.angel.forEach(a => items.push({ d: a.date, k: '칭찬', t: a.text, c: 'gold' })); E.p.red.forEach(a => items.push({ d: a.date, k: '지도', t: a.text, c: 'warn' })); }
     E.works.forEach(w => items.push({ d: w.date, k: '작품', t: '[' + (w.subject || '수업') + '] ' + w.title + (w.eval ? ' — 평어: ' + w.eval : '') + (w.comment ? ' — 소감: ' + w.comment.slice(0, 80) : ''), c: 'blue', w }));
@@ -839,7 +872,7 @@ function yHaeng(el) {
   studentSplit(el, 'haeng', (box, st) => {
     const d = D(st.id), H = d.haeng = d.haeng || {};
     H.sel = H.sel || {};
-    const ev = evidenceList(collect(st)).map(e => Object.assign(e, { on: H.sel[e.id] === undefined ? e.on : H.sel[e.id] }));
+    const ev = evidenceList(collect(st, 'haeng')).map(e => Object.assign(e, { on: H.sel[e.id] === undefined ? e.on : H.sel[e.id] }));
     const groups = {}; ev.forEach(e => (groups[e.kind] = groups[e.kind] || []).push(e));
     const basis = new Set(H.basis || []);
     box.innerHTML = `
@@ -877,7 +910,7 @@ function yHaeng(el) {
 }
 async function genHaeng(st) {
   const H = D(st.id).haeng = D(st.id).haeng || {}; H.sel = H.sel || {};
-  const ev = evidenceList(collect(st)).map(e => Object.assign(e, { on: H.sel[e.id] === undefined ? e.on : H.sel[e.id] }));
+  const ev = evidenceList(collect(st, 'haeng')).map(e => Object.assign(e, { on: H.sel[e.id] === undefined ? e.on : H.sel[e.id] }));
   const r = await AI.draftHaeng(st, ev, { keywords: H.keywords, growth: H.growth, memo: H.memo, tone: H.tone });
   pushHist(H, H.text); H.text = r.text; H.basis = r.basis; H.caseId = r.caseId || ''; pushHist(H, r.text);
   await saveDraft(st.id, true);
@@ -900,10 +933,11 @@ const SEMS = ['1학기', '2학기', '전체'];
 const curSem = () => M.settings.sem || (new Date().getMonth() >= 7 || new Date().getMonth() < 2 ? '2학기' : '1학기');
 function semOf(date) { const m = Number(String(ymd(date)).slice(5, 7)); return !m ? '' : (m >= 3 && m <= 8 ? '1학기' : '2학기'); }
 function subjWorks(st, subj, sem) {
-  return collect(st).works.filter(w => (w.subject || '').replace(/\s/g, '').indexOf(subj.replace('학교자율', '자율')) >= 0 && (sem === '전체' || !semOf(w.date) || semOf(w.date) === sem));
+  return collect(st, 'subj').works.filter(w => (w.subject || '').replace(/\s/g, '').indexOf(subj.replace('학교자율', '자율')) >= 0 && (sem === '전체' || !semOf(w.date) || semOf(w.date) === sem));
 }
 /** 엑셀로 불러온 이 학생·교과의 활동 평어 (학기별로 저장, '전체'면 두 학기 모두) */
 function xlItems(sid, subj, sem) {
+  if (!flowOn('t.xl>subj')) return [];
   const x = ((D(sid).xl || {})[subj]) || {};
   return sem === '전체' ? (x['1학기'] || []).concat(x['2학기'] || []) : (x[sem] || []);
 }
@@ -937,6 +971,7 @@ function subjFlags(r, xmeta, dupNo) {
   return f;
 }
 function xlBankFor(subj, sem) {
+  if (!flowOn('t.xl>subj')) return [];
   const b = M.xlBank || {};
   return (sem === '전체' ? (b['1학기'] || []).concat(b['2학기'] || []) : (b[sem] || [])).filter(x => x.subj === subj);
 }
@@ -970,10 +1005,10 @@ function ySubj(el) {
   const subj = route.c && SUBJECTS.includes(route.c) ? route.c : (M.lastSubj || '국어'); M.lastSubj = subj;
   const sem = curSem();
   const limit = (M.settings.limits || AI.DEFAULT_LIMITS).subj;
-  const lessons = (lessonsBySubject()[subj] || []).filter(l => sem === '전체' || semOf(l.date) === sem);
+  const lessons = (lessonsBySubject('subj')[subj] || []).filter(l => sem === '전체' || semOf(l.date) === sem);
   const items = plansFor(subj, sem);
   const units = unitsFor(subj, sem);
-  const pfClasses = M.pf ? M.pf.classes.filter(c => (c.subject || '').replace(/\s/g, '').indexOf(subj.replace('학교자율', '자율')) >= 0 && inYear(c.date) && (sem === '전체' || !semOf(c.date) || semOf(c.date) === sem)) : [];
+  const pfClasses = M.pf && flowOn('f.classes>subj') ? M.pf.classes.filter(c => (c.subject || '').replace(/\s/g, '').indexOf(subj.replace('학교자율', '자율')) >= 0 && inYear(c.date) && (sem === '전체' || !semOf(c.date) || semOf(c.date) === sem)) : [];
   const sents = M.settings.sents || '4~5';
   const rowsInfo = M.roster.map(s => {
     const d = D(s.id); d.subj = d.subj || {}; const X = d.subj[subj] = d.subj[subj] || {};
@@ -1182,11 +1217,11 @@ function guessOn(e) {
 }
 function changEvents() {
   const conf = M.chang.events || {};
-  const diaryEv = schoolEvents();
+  const diaryEv = flowOn('d.events>chang') ? schoolEvents() : [];
   const norm = s => String(s || '').replace(/[\s·\-–()]/g, '');
   const dup = (c, date) => diaryEv.some(e => (!date || e.date === date) && (norm(e.title).includes(norm(c.content).slice(0, 6)) || norm(c.content).includes(norm(e.title))));
   const areaOf = a => /진로/.test(a) ? '진로' : /동아리/.test(a) ? '동아리' : '자율·자치';
-  const plan = ((M.curr && M.curr.chang) || []).map((c, i) => ({ c, i, date: currDate(c.when) }))
+  const plan = (flowOn('t.plan>chang') && M.curr && M.curr.chang || []).map((c, i) => ({ c, i, date: currDate(c.when) }))
     .filter(x => x.c.content && !dup(x.c, x.date))
     .map(({ c, i, date }) => { const id = 'cp' + i; return { id, plan: true, date, when: c.when || '', title: c.content, category: (c.sub || c.area || '') + (c.hours ? ' ' + c.hours + '시간' : ''),
       on: conf[id] ? conf[id].on : !/시업식|종업식|방학식|대회/.test(c.content), area: conf[id] ? conf[id].area : areaOf(c.area), flag: /대회/.test(c.content) }; });
@@ -1207,7 +1242,7 @@ function yChang(el) {
     const C = D(st.id).chang = D(st.id).chang || {}; C.skip = C.skip || {};
     const T = transferOf(st);
     const part = evs.map(e => Object.assign({}, e, { absent: absentOn(st, e.date), pre: !!(T && e.date && e.date < T.date) })).map(e => Object.assign(e, { in: C.skip[e.id] === undefined ? !(e.absent || e.pre) : !C.skip[e.id] }));
-    const p = praiseOf(st), E = collect(st);
+    const p = flowOn('p.roles>chang') ? praiseOf(st) : null, E = collect(st, 'chang');
     const personal = [p && p.assignedRole1 ? '1인1역: ' + [p.assignedRole1, p.assignedRole2].filter(Boolean).join(', ') : '', E.p && E.p.missions.length ? '미션: ' + E.p.missions.map(m => m.text).join(', ') : '', E.works.filter(w => !w.subject || /창체|자율|동아리|진로/.test(w.subject)).map(w => '작품: ' + w.title).join(', ')].filter(Boolean).join('\n');
     box.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">${esc(st.name)} · 참여 활동</h3><span class="tag">${part.filter(e => e.in).length}/${part.length}</span><span class="sp"></span><button class="btn" id="cb">빈 학생 모두 초안</button><button class="btn pri" id="cg" ${C.locked ? 'disabled' : ''}>🤖 AI 초안 만들기</button></div>
       <p class="small muted" style="margin:6px 0">결석한 날의 행사는 원다이어리 출결을 보고 자동으로 뺐습니다. 체크를 바꾸면 이 학생에게만 적용됩니다.</p>
@@ -1237,7 +1272,7 @@ async function genChang(st, evs, onlyClub, shuffle) {
   const C = D(st.id).chang = D(st.id).chang || {}; C.skip = C.skip || {};
   const T = transferOf(st);
   const part = evs.filter(e => C.skip[e.id] === undefined ? !(absentOn(st, e.date) || (T && e.date && e.date < T.date)) : !C.skip[e.id]);
-  const p = praiseOf(st), E = collect(st);
+  const p = flowOn('p.roles>chang') ? praiseOf(st) : null, E = collect(st, 'chang');
   const personal = [p && p.assignedRole1 ? '1인1역: ' + [p.assignedRole1, p.assignedRole2].filter(Boolean).join(', ') : '', E.works.filter(w => !w.subject || /창체|자율|동아리|진로/.test(w.subject)).map(w => '작품: ' + w.title + (w.comment ? ' (소감: ' + w.comment.slice(0, 80) + ')' : '')).join('\n'),
     // 관찰일지·하루 기록 가운데 동아리·행사 이야기 (지도 기록은 뺌) → 개별화 근거
     E.obs.filter(o => /동아리|캠페인|행사|발표회|체험/.test(o.text)).map(o => '관찰: ' + o.text).join('\n'),
@@ -1265,7 +1300,7 @@ async function genChang(st, evs, onlyClub, shuffle) {
 }
 /** 원다이어리 알림장 "# 오늘은 - 동아리: …"·수업 기록 과목 "동아리"(창체 줄 중 동아리 이야기 포함)를 날짜순으로 */
 function clubFromDiary() {
-  const L = lessonsBySubject(), out = [], seen = new Set();
+  const L = lessonsBySubject('chang'), out = [], seen = new Set();
   (L['동아리'] || []).concat((L['창체'] || []).filter(l => /동아리/.test(l.text))).sort((a, b) => a.date.localeCompare(b.date)).forEach(l => {
     const k = l.text.replace(/\s/g, ''); if (seen.has(k)) return; seen.add(k);
     out.push({ md: l.date.slice(5).replace('-', '.'), text: l.text.trim() });
@@ -1379,7 +1414,7 @@ function yAlbum(el) {
   });
 }
 function albumSummary(st) {
-  const E = collect(st), parts = [];
+  const E = collect(st, 'album'), parts = [];
   if (E.p) { if (E.p.angel.length) parts.push('칭찬: ' + E.p.angel.map(a => a.text).slice(0, 6).join(', ')); if (E.p.roles.length) parts.push('역할: ' + E.p.roles.map(r => r.text.split(' (')[0]).join(', ')); }
   if (E.works.length) parts.push('작품: ' + E.works.map(w => w.title).join(', '));
   E.obs.slice(0, 6).forEach(o => parts.push('관찰: ' + o.text));
@@ -1387,7 +1422,7 @@ function albumSummary(st) {
   return parts.join('\n');
 }
 function albumHtml(st) {
-  const O = M.album.opts, E = collect(st), d = D(st.id), out = [];
+  const O = M.album.opts, E = collect(st, 'album'), d = D(st.id), out = [];
   out.push(`<div class="cover"><div class="small muted">${M.year}학년도 한 해 성장 기록</div><h1>${esc(st.name)}의 1년 이야기</h1></div>`);
   if (O.letter && (d.album || {}).letter) out.push(`<h2>담임 선생님이 전하는 말</h2><div class="letter">${esc(d.album.letter)}</div>`);
   if (O.works && E.works.length) out.push('<h2>한 해 동안의 작품</h2>' + E.works.map(w => `<div class="work"><b>${esc(w.title)}</b> <span class="muted small">${esc(w.subject || '')} · ${esc(w.date || '')}</span>
@@ -1456,7 +1491,7 @@ function aiRowsHaeng() {
   const rows = [['번호', '강점 키워드', '성장이 필요한 점', '추가 메모', '1년 기록 (선생님이 고른 것)']];
   M.roster.forEach(st => {
     const H = (M.drafts[st.id] || {}).haeng || {}, sel = H.sel || {};
-    const ev = evidenceList(collect(st)).filter(e => sel[e.id] === undefined ? e.on : sel[e.id]);
+    const ev = evidenceList(collect(st, 'haeng')).filter(e => sel[e.id] === undefined ? e.on : sel[e.id]);
     rows.push([st.no, AI.mask(H.keywords, st), AI.mask(H.growth, st) || '없음', AI.mask(H.memo, st),
       cut(ev.map(e => '[' + e.kind + (e.date ? ' ' + e.date : '') + '] ' + AI.mask(e.text, st)).join('\n'))]);
   });
@@ -1469,7 +1504,7 @@ function aiRowsChang() {
   M.roster.forEach(st => {
     const C = (M.drafts[st.id] || {}).chang || {}, skip = C.skip || {}, T = transferOf(st);
     const part = evs.filter(e => skip[e.id] === undefined ? !(absentOn(st, e.date) || (T && e.date && e.date < T.date)) : !skip[e.id]);
-    const p = praiseOf(st), E = collect(st);
+    const p = flowOn('p.roles>chang') ? praiseOf(st) : null, E = collect(st, 'chang');
     const personal = [p && p.assignedRole1 ? '1인1역: ' + [p.assignedRole1, p.assignedRole2].filter(Boolean).join(', ') : ''].concat(E.works.filter(w => !w.subject || /창체|자율|동아리|진로/.test(w.subject)).map(w => '작품: ' + w.title + (w.comment ? ' (소감: ' + w.comment.slice(0, 80) + ')' : ''))).filter(Boolean).join('\n');
     rows.push([st.no, fmt(part.filter(e => e.area === '자율·자치')), fmt(part.filter(e => e.area === '동아리')), AI.mask(C.clubMemo, st), fmt(part.filter(e => e.area === '진로')), AI.mask(personal, st), AI.mask(C.memo, st)]);
   });
@@ -1569,4 +1604,147 @@ function download(name, text, type) {
 function downloadCsv(name, rows) {
   const q = v => '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"';
   download(name, '﻿' + rows.map(r => r.map(q).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
+}
+
+/* ================= 자료 연결 지도 ================= */
+function vFlow(el) {
+  head(el, '자료 연결 지도', '다른 앱의 어느 메뉴 자료가 통합앱의 어느 메뉴에 쓰이는지 보여 줍니다. 체크를 풀면 그 연결로는 자료를 가져오지 않습니다.',
+    '<button class="btn" id="fAll" title="지금 자료를 기준으로 삼고, 다음부터 바뀐 것만 알립니다">모두 확인함</button>');
+  const ch = FL.changes(), off = M.settings.flowsOff || {};
+  const total = Object.values(ch).reduce((a, c) => a + FL.changeCount(c), 0);
+  const appOk = k => k === 'tm' ? true : k === 'pf' ? !!M.pf : !!M[k];
+  const chip = (s, d, color) => {
+    const id = FL.flowId(s.id, d), on = !off[id], two = s.sync && FL.syncMode(s.sync) === 'two';
+    return `<label class="fchip ${on ? '' : 'off'}" data-edge="${id}" data-dest="${d}" style="--c:${color}" title="${on ? '연결됨' : '끊김'} · ${two ? '양방향: 통합앱 명부를 이 앱에도 보낼 수 있음' : '일방향: 이 앱 → 통합앱 (통합앱에서 고쳐도 이 앱은 그대로)'}"><input type="checkbox" data-flow="${id}" ${on ? 'checked' : ''}><span class="dir">${two ? '⇄' : '→'}</span>${FL.DESTS[d].icon} ${esc(FL.DESTS[d].name)}</label>`;
+  };
+  const chgList = (s, c) => {
+    const rows = [].concat(c.add.map(i => ['새로', 'blue', i]), c.chg.map(i => ['바뀜', 'gold', i]), c.del.map(i => ['없어짐', 'gray', i]));
+    return `<details class="fchg"><summary><span class="tag gold">바뀜 ${FL.changeCount(c)}</span> <span class="small muted">${c.add.length ? '새로 ' + c.add.length + ' ' : ''}${c.chg.length ? '바뀜 ' + c.chg.length + ' ' : ''}${c.del.length ? '없어짐 ' + c.del.length : ''}</span></summary>
+      ${rows.slice(0, 40).map(([k, t, i]) => `<div class="small" style="margin:3px 0"><span class="tag ${t}">${k}</span> ${esc(i.label)}${i.text ? '<div class="muted" style="margin:2px 0 0 4px">' + esc(i.text.slice(0, 160)) + (i.text.length > 160 ? '…' : '') + '</div>' : ''}</div>`).join('')}${rows.length > 40 ? '<div class="small muted">… 외 ' + (rows.length - 40) + '건</div>' : ''}
+      <div class="small muted" style="margin:6px 0">이 자료를 쓰는 곳: ${s.to.filter(d => !off[FL.flowId(s.id, d)]).map(d => `<a href="${FL.DESTS[d].href}">${esc(FL.DESTS[d].name)}</a>`).join(', ') || '(모두 끊김)'} — 이미 쓴 평어에 반영할지 살펴보세요.</div>
+      <button class="btn sm" data-seen="${s.id}">확인함</button></details>`;
+  };
+  el.insertAdjacentHTML('beforeend', `
+  <div class="card"><div class="row small" style="gap:14px"><span><b class="dirl">→</b> 일방향: 그 앱 → 통합앱. 통합앱에서 고쳐도 원래 앱은 바뀌지 않습니다.</span><span><b class="dirl">⇄</b> 양방향: 학생 명부만. 통합앱에서 고친 명부를 그 앱에도 보낼 수 있습니다.</span>
+    <span><span class="tag gold">바뀜</span> 지난번 <b>확인함</b> 뒤 새로 생기거나 바뀐 자료 (지금 ${total}건)</span></div>
+    <p class="small muted" style="margin:6px 0 0">연결을 끊으면 그 메뉴는 그 자료를 쓰지 않습니다(원래 앱의 자료는 그대로). 다시 체크하면 바로 다시 씁니다. 선 위에 마우스를 올리거나 오른쪽 메뉴에 올리면 그 연결만 진하게 보입니다.</p></div>
+  <div class="flowmap" id="fmap"><svg id="fsvg"></svg>
+    <div class="fsrc">${FL.APPS.map(a => `<div class="fapp" style="--c:${a.color}"><div class="fapph">${a.icon} ${esc(a.name)} ${a.k === 'tm' ? '' : appOk(a.k) ? '<span class="tag">연결됨</span>' : '<span class="tag warn">연결 안 됨</span>'}</div>
+      ${FL.SRC.filter(s => s.app === a.k).map(s => `<div class="fsrcrow" data-src="${s.id}"><div class="fsn"><b>${esc(s.menu)}</b><span class="small muted">${esc(s.data)}</span></div>
+        <div class="fchips">${s.to.map(d => chip(s, d, a.color)).join('')}</div>
+        ${s.sync ? `<label class="small fsync"><input type="checkbox" data-sync="${s.sync}" ${FL.syncMode(s.sync) === 'two' ? 'checked' : ''}> 양방향: 통합앱 명부를 ${esc(a.name)}에도 보낼 수 있게 (<a href="#base/roster">학생 명부 → 다른 앱 명부와 맞추기</a>)</label>` : ''}
+        ${ch[s.id] ? chgList(s, ch[s.id]) : ''}</div>`).join('')}</div>`).join('')}</div>
+    <div class="fdst">${Object.keys(FL.DESTS).map(d => { const ins = FL.SRC.filter(s => s.to.includes(d)), onN = ins.filter(s => !off[FL.flowId(s.id, d)]).length, cN = ins.filter(s => !off[FL.flowId(s.id, d)] && ch[s.id]).length;
+      return `<div class="fdest" data-dest="${d}"><a href="${FL.DESTS[d].href}"><b>${FL.DESTS[d].icon} ${esc(FL.DESTS[d].name)}</b></a><div class="small muted">자료 ${onN}/${ins.length}개 연결${cN ? ' · <span style="color:var(--gold);font-weight:700">바뀐 자료 ' + cN + '</span>' : ''}</div></div>`; }).join('')}</div>
+  </div>`);
+  const draw = () => {
+    const map = $('fmap'), svg = $('fsvg'); if (!map || !svg) return;
+    const R = map.getBoundingClientRect(); svg.setAttribute('viewBox', `0 0 ${R.width} ${R.height}`);
+    const dst = {}; map.querySelectorAll('.fdest').forEach(b => { const r = b.getBoundingClientRect(); dst[b.dataset.dest] = { x: r.left - R.left, y: r.top - R.top + r.height / 2 }; });
+    svg.innerHTML = Array.from(map.querySelectorAll('.fchip')).map(c => {
+      const r = c.getBoundingClientRect(), d = dst[c.dataset.dest]; if (!d || !r.width) return '';
+      const x1 = r.right - R.left, y1 = r.top - R.top + r.height / 2, mx = (x1 + d.x) / 2;
+      return `<path d="M${x1},${y1} C${mx},${y1} ${mx},${d.y} ${d.x},${d.y}" data-edge="${c.dataset.edge}" data-dest="${c.dataset.dest}" class="${c.classList.contains('off') ? 'off' : ''}" style="stroke:${getComputedStyle(c).getPropertyValue('--c')}"/>`;
+    }).join('');
+  };
+  const hi = (attr, v, on) => { document.querySelectorAll(`#fmap path[${attr}="${v}"], #fmap .fchip[${attr}="${v}"]`).forEach(x => x.classList.toggle('hi', on)); const db = document.querySelector(`#fmap .fdest[data-dest="${attr === 'data-dest' ? v : v.split('>')[1]}"]`); if (db) db.classList.toggle('hi', on); };
+  el.querySelectorAll('.fdest').forEach(b => { b.onmouseenter = () => hi('data-dest', b.dataset.dest, true); b.onmouseleave = () => hi('data-dest', b.dataset.dest, false); });
+  el.querySelectorAll('.fchip').forEach(c => { c.onmouseenter = () => hi('data-edge', c.dataset.edge, true); c.onmouseleave = () => hi('data-edge', c.dataset.edge, false); });
+  requestAnimationFrame(draw);
+  window.onresize = () => { if ($('fmap')) draw(); };
+  el.querySelectorAll('details.fchg').forEach(d => d.ontoggle = draw);
+  el.querySelectorAll('[data-flow]').forEach(c => c.onchange = async () => {
+    const id = c.dataset.flow; M.settings.flowsOff = M.settings.flowsOff || {};
+    if (c.checked) delete M.settings.flowsOff[id]; else M.settings.flowsOff[id] = true;
+    c.closest('.fchip').classList.toggle('off', !c.checked); draw();
+    const s = FL.srcById(id.split('>')[0]), d = FL.DESTS[id.split('>')[1]];
+    await store.set('tm/settings', M.settings).catch(e => toast('저장 실패: ' + e.message, 5000));
+    if (id.endsWith('>roster') && c.checked) { await syncRoster(); }
+    toast((c.checked ? '이었습니다: ' : '끊었습니다: ') + FL.APPS.find(a => a.k === s.app).name + ' › ' + s.menu + ' → ' + d.name);
+  });
+  el.querySelectorAll('[data-sync]').forEach(c => c.onchange = async () => {
+    M.settings.rosterSync = Object.assign({}, M.settings.rosterSync, { [c.dataset.sync]: c.checked ? 'two' : 'one' });
+    await store.set('tm/settings', M.settings).catch(e => toast('저장 실패: ' + e.message, 5000));
+    toast(FL.APP_NAME[c.dataset.sync] + ' 명부: ' + (c.checked ? '주고받기(양방향)로 바꿨습니다. 학생 명부 화면에서 보낼 것을 고를 수 있습니다.' : '받기만(일방향)으로 바꿨습니다.'), 5000); render();
+  });
+  el.querySelectorAll('[data-seen]').forEach(b => b.onclick = async e => { e.preventDefault(); await markSeen([b.dataset.seen]); render(); });
+  $('fAll').onclick = async () => { await markSeen(); render(); };
+}
+
+/* ---------- 학생 명부: 다른 앱 명부와 맞추기 ---------- */
+const RS_APPS = [['diary', '📔'], ['praise', '🌱'], ['pf', '📁']];
+function rosterSyncHtml() {
+  const body = RS_APPS.map(([app, icon]) => {
+    const rows = FL.rosterDiff(app), nm = FL.APP_NAME[app], two = FL.syncMode(app) === 'two';
+    const srcId = { diary: 'd.roster', praise: 'p.roster', pf: 'f.roster' }[app];
+    const head = `<div class="row" style="margin:12px 0 4px"><b>${icon} ${nm}</b>${rows ? '<span class="tag ' + (rows.length ? 'gold' : '') + '">다른 곳 ' + rows.length + '</span>' : ''}<span class="tag ${two ? 'blue' : 'gray'}">${two ? '⇄ 주고받기' : '→ 받기만'}</span>${flowOn(srcId + '>roster') ? '' : '<span class="tag warn" title="자료 연결 지도에서 끊음">명부 연결 끊김</span>'}<span class="sp"></span>
+      <label class="small"><input type="checkbox" data-rsmode="${app}" ${two ? 'checked' : ''}> 통합앱 명부를 ${nm}에도 보내기</label></div>`;
+    if (!rows) return head + `<div class="small muted">${nm}에 연결되어 있지 않습니다.</div>`;
+    if (!rows.length) return head + `<div class="small muted">통합앱 명부와 같습니다. 👍</div>`;
+    const line = r => {
+      if (r.type === 'missing') return [`<b>${r.s.no}. ${esc(r.s.name)}</b> — ${nm}에 없음`, '통합앱 명부에서 빼기', nm + '에 추가'];
+      if (r.type === 'extra') return [`<b>${r.a.no ? r.a.no + '. ' : ''}${esc(r.a.name)}</b> — 통합앱 명부에 없음`, '통합앱 명부에 넣기', nm + '에서 지우기'];
+      return [`<b>${r.s.no}. ${esc(r.s.name)}</b> — ${nm}에는 <b>${r.a.no ? r.a.no + '. ' : ''}${esc(r.a.name)}</b> (${[r.noDiff ? '번호' : '', r.nameDiff ? '이름' : ''].filter(Boolean).join('·')} 다름)`, '통합앱을 ' + nm + '처럼', nm + '을(를) 통합앱처럼'];
+    };
+    return head + rows.map(r => { const [t, get, send] = line(r); return `<label class="ev"><input type="checkbox" data-rs="${app}" data-row="${esc(r.id)}"><span class="tx">${t}<div class="small muted">가져오기: ${get} · 보내기: ${send}</div></span></label>`; }).join('') +
+      `<div class="row" style="margin-top:6px"><button class="btn sm" data-rsall="${app}">모두 선택</button><span class="sp"></span><button class="btn sm" data-rsget="${app}">선택한 줄 통합앱으로 가져오기</button><button class="btn sm pri" data-rssend="${app}" ${two ? '' : 'disabled title="받기만으로 되어 있습니다. 오른쪽 위 체크를 켜면 보낼 수 있습니다."'}>선택한 줄 ${nm}(으)로 보내기</button></div>`;
+  }).join('');
+  return `<div class="card" id="rsync"><h3>다른 앱 명부와 맞추기</h3>
+    <p class="small muted" style="margin:0">통합앱 명부와 각 앱의 명부를 비교합니다. 줄을 고른 뒤 <b>가져오기</b>(그 앱 내용을 통합앱 명부에 반영)나 <b>보내기</b>(통합앱 명부 내용을 그 앱에 반영)를 누르세요. 보내기는 <b>번호·이름·성별</b>만 고치고, 그 앱의 다른 기록은 건드리지 않습니다(지우기는 예외 — 그 학생 기록이 지워집니다).</p>${body}</div>`;
+}
+function bindRosterSync(el) {
+  const sel = app => { const ids = Array.from(el.querySelectorAll(`[data-rs="${app}"]:checked`)).map(c => c.dataset.row); return (FL.rosterDiff(app) || []).filter(r => ids.includes(r.id)); };
+  el.querySelectorAll('[data-rsmode]').forEach(c => c.onchange = async () => {
+    M.settings.rosterSync = Object.assign({}, M.settings.rosterSync, { [c.dataset.rsmode]: c.checked ? 'two' : 'one' });
+    await store.set('tm/settings', M.settings).catch(e => toast('저장 실패: ' + e.message, 5000)); render(); setTimeout(() => { const r = $('rsync'); if (r) r.scrollIntoView(); }, 50);
+  });
+  el.querySelectorAll('[data-rsall]').forEach(b => b.onclick = () => { const cs = el.querySelectorAll(`[data-rs="${b.dataset.rsall}"]`); const all = Array.from(cs).every(c => c.checked); cs.forEach(c => { c.checked = !all; }); });
+  el.querySelectorAll('[data-rsget]').forEach(b => b.onclick = async () => {
+    const app = b.dataset.rsget, rows = sel(app), nm = FL.APP_NAME[app]; if (!rows.length) return toast('줄을 먼저 골라 주세요.');
+    const drop = rows.filter(r => r.type === 'missing');
+    if (drop.length && !confirm(drop.map(r => r.s.name).join(', ') + ' 학생을 통합앱 명부에서 뺍니다. (만든 평어 초안은 남아 있습니다) 진행할까요?')) return;
+    rows.forEach(r => {
+      if (r.type === 'missing') M.roster = M.roster.filter(s => s !== r.s);
+      else if (r.type === 'extra') M.roster.push({ id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), no: r.a.no || 0, name: r.a.name, gender: r.a.gender || '', aliases: [] });
+      else { if (r.nameDiff) { r.s.aliases = Array.from(new Set((r.s.aliases || []).concat(r.s.name))).filter(n => nameKey(n) !== nameKey(r.a.name)); r.s.name = r.a.name; } if (r.noDiff && r.a.no) r.s.no = r.a.no; }
+    });
+    M.roster.sort((a, c) => a.no - c.no); await saveRoster(true); toast(nm + ' 명부 내용 ' + rows.length + '줄을 통합앱 명부에 반영했습니다.'); render(); setTimeout(() => { const r = $('rsync'); if (r) r.scrollIntoView(); }, 50);
+  });
+  el.querySelectorAll('[data-rssend]').forEach(b => b.onclick = async () => {
+    const app = b.dataset.rssend, rows = sel(app), nm = FL.APP_NAME[app]; if (!rows.length) return toast('줄을 먼저 골라 주세요.');
+    const adds = rows.filter(r => r.type === 'missing'), ups = rows.filter(r => r.type === 'diff'), dels = rows.filter(r => r.type === 'extra');
+    const warn = dels.length ? '\n\n⚠️ 지우기 ' + dels.length + '명: ' + dels.map(r => r.a.name).join(', ') + '\n' + (app === 'praise' ? '칭찬밭에서 그 학생의 칭찬·미션·역할 기록이 모두 지워집니다. (지우기 전에 통합앱에 백업해 둡니다)' : app === 'diary' ? '원다이어리 학생명부에서 그 학생 줄(주소·연락처 등 다른 칸 포함)이 지워집니다. 관찰일지 등 다른 기록은 남습니다.' : '포트폴리오 제출 화면의 이름 목록에서 빠집니다. 작품은 남습니다.') : '';
+    if (!confirm(nm + '에 보냅니다.\n' + [adds.length ? '추가 ' + adds.length + '명: ' + adds.map(r => r.s.no + '. ' + r.s.name).join(', ') : '', ups.length ? '고치기 ' + ups.length + '명: ' + ups.map(r => (r.a.no || '') + '. ' + r.a.name + ' → ' + r.s.no + '. ' + r.s.name).join(', ') : ''].filter(Boolean).join('\n') + warn + '\n\n진행할까요?')) return;
+    busy(nm + ' 명부에 보내는 중...', 50);
+    try {
+      if (app === 'pf') {
+        let list = (M.pf.roster || []).map(x => ({ no: x.no, name: x.name }));
+        dels.forEach(r => { list = list.filter(x => nameKey(x.name) !== r.a.key); });
+        ups.forEach(r => { const x = list.find(y => nameKey(y.name) === r.a.key); if (x) { x.no = r.s.no; x.name = r.s.name; } });
+        adds.forEach(r => list.push({ no: r.s.no, name: r.s.name }));
+        if (M.demoMode) M.pf.roster = list.filter(x => x.name).sort((a, c) => a.no - c.no); else M.pf.roster = await writePfRoster(list);
+      } else {
+        const ops = adds.map(r => ({ op: 'add', no: r.s.no, name: r.s.name, gender: r.s.gender || '' }))
+          .concat(ups.map(r => ({ op: 'update', key: r.a.key, no: r.s.no, name: r.s.name, gender: r.s.gender || '' })), dels.map(r => ({ op: 'remove', key: r.a.key, name: r.a.name })));
+        if (M.demoMode) demoRosterWrite(app, ops);
+        else if (app === 'praise') {
+          const removed = await writePraiseRoster(ops);
+          for (const o of removed) await store.set('tm/y' + M.year + '/backup/praise_' + o.id, { at: Date.now(), student: JSON.stringify(o) });
+          M.praise = await loadPraise();
+        } else { await writeDiaryRoster(ops); M.diary = await loadDiary(); }
+      }
+      await ensureSeen(); M.seen[{ diary: 'd.roster', praise: 'p.roster', pf: 'f.roster' }[app]] = FL.snapshot([{ diary: 'd.roster', praise: 'p.roster', pf: 'f.roster' }[app]])[{ diary: 'd.roster', praise: 'p.roster', pf: 'f.roster' }[app]] || {};
+      await saveYear({ seen: M.seen }).catch(() => {});
+      toast(nm + ' 명부에 ' + rows.length + '줄을 보냈습니다.' + (M.demoMode ? ' (체험 모드: 이 화면에서만 바뀜)' : ''), 5000);
+    } catch (e) { console.error(e); toast(nm + ' 명부 보내기 실패: ' + (/permission|insufficient/i.test((e.code || '') + e.message) ? '권한이 없습니다(그 앱의 보안 규칙·계정 확인)' : e.message), 8000); }
+    busy(null); render(); setTimeout(() => { const r = $('rsync'); if (r) r.scrollIntoView(); }, 50);
+  });
+}
+/** 체험 모드: 다른 앱에 보내는 대신 이 화면의 가상 자료만 바꿈 */
+function demoRosterWrite(app, ops) {
+  if (app === 'diary') { M.diary.sheets['학생명부'] = applyRosterOps(M.diary.sheets['학생명부'] || [['번호', '이름', '성별']], ops); return; }
+  ops.forEach(o => {
+    if (o.op === 'add') M.praise.students.push({ id: Date.now() + Math.random(), name: o.name, num: String(o.no), gender: o.gender, angelReasons: [], redCardReasons: [], missionHistory: [], roleLog: [] });
+    else { const i = M.praise.students.findIndex(s => String(s.id) === String(o.key)); if (i < 0) return; if (o.op === 'remove') M.praise.students.splice(i, 1); else Object.assign(M.praise.students[i], { name: o.name, num: String(o.no) }); }
+  });
 }
