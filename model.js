@@ -371,11 +371,11 @@ export function evidenceList(E) {
   E.uni.forEach(u => L.push({ id: u.id, kind: '체크리스트', date: u.date, text: u.text, on: true, w: 1 }));
   E.works.forEach(w => {
     const c = w.compliments.length ? ' / 친구 칭찬 ' + w.compliments.length + '개' : '';
-    L.push({ id: 'w:' + w.id, kind: '작품', date: w.date, text: '[' + (w.subject || '수업') + '] ' + w.title + (w.comment ? ' — 소감: ' + w.comment.slice(0, 120) : '') + (w.eval ? ' — 교사 평: ' + w.eval.slice(0, 150) : '') + c, on: !!(w.eval || w.comment), w: 1 });
+    L.push({ id: 'w:' + w.id, kind: '작품', date: w.date, text: '[' + (w.subject || '수업') + '] ' + w.title + (w.comment ? ' — 소감: ' + w.comment.slice(0, 120) : '') + (w.eval ? ' — 교사 평: ' + w.eval.slice(0, 150) : '') + c, on: false, w: 1 });
   });
   const abs = E.att.filter(a => /결석/.test(a.status)).reduce((n, a) => n + a.days, 0);
   const late = E.att.filter(a => /지각|조퇴|결과/.test(a.status)).length;
-  L.push({ id: 'att', kind: '출결', text: abs || late ? '결석 ' + abs + '일, 지각·조퇴·결과 ' + late + '회 (사유는 AI에 보내지 않음)' : '결석·지각 없이 성실하게 출석함', on: !abs && !late, w: 1, sensitive: !!(abs || late) });
+  L.push({ id: 'att', kind: '출결', text: abs || late ? '결석 ' + abs + '일, 지각·조퇴·결과 ' + late + '회 (사유는 AI에 보내지 않음)' : '결석·지각 없이 성실하게 출석함', on: false, w: 1, sensitive: !!(abs || late) });
   return L;
 }
 
