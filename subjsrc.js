@@ -119,7 +119,7 @@ export function subjUnits(subj, sem, opt) {
     if (offW[w.id] || !w.eval) return;
     if ((opt.xl || []).some(i => i.text && !offX[i.label] && opt.same && opt.same(i.text, w.eval))) return; // 엑셀에 같은 평어 → 한 번만
     const u = findUnit(units, w.title, w.date) || extra(w.title, w.date);
-    u.pf.push({ id: w.id, title: w.title, date: w.date, text: w.eval });
+    u.pf.push({ id: w.id, title: w.title, date: w.date, text: w.eval, at: Number(w.createdAt) || 0 });
   });
   const lines = bankLines('subj_' + subj);
   units.forEach(u => {
@@ -140,9 +140,28 @@ export function pickUnits(units, n) {
 }
 export const sentsHi = s => Number(String(s || '3~4').split('~').pop()) || 4;
 /** 저장된 선택이 있으면 그대로(지금 단원표에 있는 것만), 없으면 새로 고름 */
+/** 단원의 개별 평어 출처 (포트폴리오 작품 w:id, 엑셀 x:단원) */
+const srcIds = u => u.pf.map(w => 'w:' + w.id).concat(u.xl.map(x => 'x:' + x.label));
+/** 고를 때 이미 있던 개별 평어 출처를 적어 둠 → 그 뒤 새로 생긴 개별 평어 단원은 자동으로 체크 */
+export function markPicked(units, X) { X.seen1 = units.reduce((a, u) => a.concat(srcIds(u)), []); }
 export function chosenUnits(units, X, sents) {
   let keys = Array.isArray(X.pick) ? X.pick.filter(k => units.some(u => u.key === k)) : null;
-  if (!keys || !keys.length) { keys = pickUnits(units, sentsHi(sents)); X.pick = keys; }
+  if (!keys || !keys.length) { keys = pickUnits(units, sentsHi(sents)); X.pick = keys; markPicked(units, X); }
+  else {
+    if (!Array.isArray(X.seen1)) {
+      // 예전에 고른 학생: 마지막 초안을 쓴 뒤 올린 포트폴리오 작품만 새것으로 봄
+      const t = Number(X.genAt) || 0;
+      X.seen1 = units.reduce((a, u) => a.concat(u.pf.filter(w => !t || !w.at || w.at <= t).map(w => 'w:' + w.id), u.xl.map(x => 'x:' + x.label)), []);
+    }
+    const seen = new Set(X.seen1);
+    units.forEach(u => {
+      const fresh = srcIds(u).filter(id => !seen.has(id));
+      if (!fresh.length) return;
+      if (!keys.includes(u.key)) keys.push(u.key);
+      fresh.forEach(id => { seen.add(id); X.seen1.push(id); });
+    });
+    X.pick = keys;
+  }
   units.filter(u => u.must && !keys.includes(u.key)).forEach(u => keys.push(u.key));
   return units.filter(u => keys.includes(u.key));
 }

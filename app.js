@@ -7,7 +7,7 @@ import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster,
 import * as AI from './ai.js';
 import * as DY from './daily.js';
 import { buildPrompts } from './prompts.js';
-import { subjUnits, chosenUnits, pickUnits, sentsHi, parseBankText } from './subjsrc.js';
+import { subjUnits, chosenUnits, pickUnits, markPicked, sentsHi, parseBankText } from './subjsrc.js';
 
 const CFG = window.TM_CONFIG;
 const $ = id => document.getElementById(id);
@@ -1123,7 +1123,7 @@ function ySubj(el) {
     const res = await AI.draftSubject(r.s, subj, { picked, memo: r.X.memo, transfer: td ? { date: td, prev: r.X.prev || '' } : null, sents });
     pushHist(r.X, r.X.text); r.X.text = res.text; r.X.genAt = Date.now(); await saveDraft(r.s.id, true);
   };
-  const repick = r => { r.X.pick = pickUnits(subjUnits(subj, sem, r.uopt(r.X)), sentsHi(sents)); };
+  const repick = r => { const us = subjUnits(subj, sem, r.uopt(r.X)); r.X.pick = pickUnits(us, sentsHi(sents)); markPicked(us, r.X); };
   el.querySelectorAll('[data-pk]').forEach(x => x.onchange = () => {
     const r = R(x.dataset.pk), keys = new Set(r.picked.map(u => u.key));
     if (x.checked) keys.add(x.dataset.uk); else keys.delete(x.dataset.uk);
