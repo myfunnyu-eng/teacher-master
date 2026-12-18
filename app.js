@@ -212,6 +212,7 @@ function renderSide() {
         <li><a href="#year/chang"${on('year', 'chang')}>창체 평어</a></li>
         <li><a href="#year/haeng"${on('year', 'haeng')}>행동발달 평어</a></li>
         <li><a href="#year/album"${on('year', 'album')}>학부모용 PDF</a></li>
+        <li><a href="#year/neis"${on('year', 'neis')}>나이스 올리기</a></li>
         <li><a href="#year/close"${on('year', 'close')}>마감 · 백업</a></li>
       </ul></li>
   </ul>
@@ -781,14 +782,14 @@ function dGuide(el) {
 
 /* ================= 6. 연말 종합 ================= */
 function vYear(el) {
-  const tabs = [['record', '학생별 1년 기록'], ['subj', '교과 평어'], ['chang', '창체 평어'], ['haeng', '행동발달 평어'], ['album', '학부모용 PDF'], ['close', '마감 · 백업']];
+  const tabs = [['record', '학생별 1년 기록'], ['subj', '교과 평어'], ['chang', '창체 평어'], ['haeng', '행동발달 평어'], ['album', '학부모용 PDF'], ['neis', '나이스 올리기'], ['close', '마감 · 백업']];
   const b = route.b || 'record';
   head(el, '연말 종합', '세 앱의 1년 기록을 학생별로 모아 평어와 성장 기록을 만듭니다.');
   el.insertAdjacentHTML('beforeend', `<div class="tabs">${tabs.map(t => `<a href="#year/${t[0]}" class="${t[0] === b ? 'on' : ''}">${t[1]}</a>`).join('')}</div><div id="yv"></div>`);
   const chg = ['record', 'subj', 'chang', 'haeng', 'album'].includes(b) ? FL.changesFor(b) : [];
   if (chg.length) $('yv').insertAdjacentHTML('beforebegin', `<div class="note" style="margin-bottom:12px">📌 지난번 확인한 뒤 바뀐 자료가 있습니다: ${chg.map(x => esc(FL.APPS.find(a => a.k === x.s.app).name + ' › ' + x.s.menu) + ' ' + FL.changeCount(x.c) + '건').join(', ')}. 이미 쓴 평어에 반영할지 살펴보세요. <a href="#base/flow">무엇이 바뀌었는지 보기</a></div>`);
   if (!M.roster.length) { $('yv').innerHTML = '<div class="card empty">학생 명부가 비어 있습니다. <a href="#base/roster">기초데이터 → 학생 명부</a>를 먼저 만들어 주세요.</div>'; return; }
-  ({ record: yRecord, subj: ySubj, chang: yChang, haeng: yHaeng, album: yAlbum, close: yClose }[b] || yRecord)($('yv'));
+  ({ record: yRecord, subj: ySubj, chang: yChang, haeng: yHaeng, album: yAlbum, neis: yNeis, close: yClose }[b] || yRecord)($('yv'));
 }
 function studentSplit(el, kind, body) {
   const sel = M.roster.find(s => s.id === route.c) || M.roster[0];
@@ -1595,6 +1596,191 @@ async function exportFinalXlsx() {
   one('창체 진로', d => [(d.chang || {}).jinro, (d.chang || {}).locked], L.jinro);
   SUBJECTS.forEach(x => one('교과 ' + (x === '학교자율' ? '학교자율시간' : x), d => [((d.subj || {})[x] || {}).text, ((d.subj || {})[x] || {}).locked], L.subj));
   X.writeFile(wb, M.year + '_최종평어_나이스입력용.xlsx');
+}
+
+/* ---------------- 나이스 올리기 (1단계: 영역 고르기 · 미리보기 · 바이트 검사 · 나이스용 엑셀) ----------------
+ * 한 줄 형식: 학년 | 반 | 번호 | 이름 | 영역 | 과목(교과일 때) | 내용
+ * 학생 글은 이 컴퓨터 안에서만 다룹니다(외부 서버로 보내지 않음). */
+const NEIS_AREAS = [['haeng', '행동특성 및 종합의견'], ['jayul', '창체 자율·자치활동'], ['dong', '창체 동아리활동'], ['jinro', '창체 진로활동'], ['subj', '교과 세부능력 및 특기사항']];
+const NEIS_LABEL = Object.fromEntries(NEIS_AREAS);
+const subjLabel = x => x === '학교자율' ? '학교자율시간' : x;
+const neisUI = { area: 'haeng', subj: '', onlyBad: false, imported: null };
+/** 영역별 제한: 글자 수는 [연결·설정]의 글자 수 제한, 바이트는 이 화면에서 정한 값 (기본: 글자 수 × 3) */
+function neisLimits() {
+  const L = Object.assign({}, AI.DEFAULT_LIMITS, M.settings.limits || {}), B = (M.settings.neis || {}).bytes || {};
+  const ch = { haeng: L.haeng, jayul: L.chang, dong: L.dong, jinro: L.jinro, subj: L.subj }, out = {};
+  Object.keys(ch).forEach(k => { out[k] = { chars: Number(ch[k]) || 0, bytes: Number(B[k]) || (Number(ch[k]) || 0) * 3 }; });
+  return out;
+}
+/** 학년·반: 이 화면에서 정한 값 → 없으면 칭찬밭 명부의 학년·반 */
+function neisClass() {
+  const N = M.settings.neis || {};
+  if (N.grade || N.cls) return { grade: String(N.grade || ''), cls: String(N.cls || '') };
+  const p = M.roster.map(praiseOf).find(x => x && (x.grade || x.cls));
+  return { grade: p ? String(p.grade || '') : '', cls: p ? String(p.cls || '') : '' };
+}
+/** 앱에서 쓴 글 → 나이스 한 줄 목록 (교과는 과목별로 묶고 그 안에서 번호 순) */
+function neisRowsFromApp(area, subj) {
+  const { grade, cls } = neisClass(), ros = M.roster.slice().sort((a, b) => a.no - b.no), out = [];
+  const D2 = s => M.drafts[s.id] || {};
+  const push = (s, ak, sj, t, lk) => out.push({ grade, cls, no: s.no, name: s.name, area: ak, subj: sj || '', text: String(t || '').trim(), locked: !!lk });
+  const one = ak => ros.forEach(s => {
+    const d = D2(s), c = d.chang || {};
+    if (ak === 'haeng') push(s, ak, '', (d.haeng || {}).text, (d.haeng || {}).locked);
+    else if (ak === 'jayul') push(s, ak, '', c.jayul || c.text, c.locked);
+    else if (ak === 'dong') push(s, ak, '', c.dong, c.locked);
+    else if (ak === 'jinro') push(s, ak, '', c.jinro, c.locked);
+  });
+  const subjAll = sj => (sj ? [sj] : SUBJECTS.filter(x => ros.some(s => ((D2(s).subj || {})[x] || {}).text)))
+    .forEach(x => ros.forEach(s => { const X = (D2(s).subj || {})[x] || {}; push(s, 'subj', x, X.text, X.locked); }));
+  if (area === 'all') { ['haeng', 'jayul', 'dong', 'jinro'].forEach(one); subjAll(''); }
+  else if (area === 'subj') subjAll(subj);
+  else one(area);
+  return out;
+}
+/** 줄마다 글자 수 · 바이트 · 문제 표시를 붙임. ok=false면 나이스에 올리기 전에 고쳐야 함 */
+function neisCheck(rows) {
+  const lim = neisLimits(), dupNo = {}, groups = {};
+  rows.forEach((r, i) => (groups[r.area + '|' + r.subj] = groups[r.area + '|' + r.subj] || []).push(i));
+  Object.values(groups).forEach(ix => { const d = nearDups(ix.map(i => rows[i].text)); ix.forEach((i, j) => { if (d[j] >= 0) dupNo[i] = rows[ix[d[j]]].no; }); });
+  const seen = {};
+  return rows.map((r, i) => {
+    const m = AI.measure(r.text), L = lim[r.area] || { chars: 0, bytes: 0 }, st = [];
+    const key = r.area + '|' + r.subj + '|' + r.no;
+    if (!lim[r.area]) st.push(['warn', '영역을 알 수 없음']);
+    if (!r.name) st.push(['warn', '이름 없음']);
+    if (seen[key]) st.push(['warn', '같은 번호가 두 번']); seen[key] = 1;
+    if (!r.text) st.push(['warn', '비어 있음']);
+    else {
+      if (L.chars && m.chars > L.chars) st.push(['warn', '글자 수 초과 (' + m.chars + '/' + L.chars + ')']);
+      if (L.bytes && m.bytes > L.bytes) st.push(['warn', '바이트 초과 (' + m.bytes + '/' + L.bytes + ')']);
+      AI.check(r.text).filter(x => x.lv === 'red').forEach(x => st.push(['warn', x.msg]));
+      if (/\n/.test(r.text)) st.push(['gold', '줄바꿈 있음']);
+      if (r.locked === false) st.push(['gold', '확정 안 됨']);
+      if (dupNo[i]) st.push(['gold', dupNo[i] + '번과 거의 같음']);
+    }
+    return Object.assign({}, r, { chars: m.chars, bytes: m.bytes, lim: L, st, ok: !st.some(x => x[0] === 'warn') });
+  });
+}
+/** 영역 이름(엑셀) → 영역 key */
+function neisAreaKey(label, subj) {
+  const t = String(label || '').replace(/\s/g, '');
+  if (/행동|종합의견|행발/.test(t)) return 'haeng';
+  if (/동아리/.test(t)) return 'dong';
+  if (/진로/.test(t)) return 'jinro';
+  if (/자율|자치/.test(t)) return 'jayul';
+  if (/교과|세부|세특/.test(t) || String(subj || '').trim()) return 'subj';
+  return t;
+}
+/** 나이스용 엑셀(.xlsx/.csv) 읽기: 머리줄에서 학년·반·번호·이름·영역·과목·내용 칸을 찾음 */
+async function neisReadFile(f) {
+  const X = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  const wb = /\.csv$/i.test(f.name) ? X.read(await f.text(), { type: 'string' }) : X.read(await f.arrayBuffer());
+  const out = [];
+  wb.SheetNames.forEach(sn => {
+    const aoa = X.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: '' });
+    const hi = aoa.findIndex(r => r.some(c => String(c).trim() === '번호') && r.some(c => String(c).trim() === '내용'));
+    if (hi < 0) return;
+    const H = aoa[hi].map(c => String(c).trim()), col = n => H.indexOf(n);
+    const c = { grade: col('학년'), cls: col('반'), no: col('번호'), name: col('이름'), area: col('영역'), subj: col('과목'), text: col('내용') };
+    aoa.slice(hi + 1).forEach(r => {
+      const g = k => c[k] >= 0 ? String(r[c[k]] === undefined ? '' : r[c[k]]).trim() : '';
+      if (!g('no') && !g('name') && !g('text')) return;
+      const subj = g('subj').replace(/^학교자율시간$/, '학교자율');
+      out.push({ grade: g('grade'), cls: g('cls'), no: Number(g('no')) || g('no'), name: g('name'), area: neisAreaKey(g('area'), subj), subj, text: g('text') });
+    });
+  });
+  if (!out.length) throw new Error('"번호"와 "내용" 칸이 있는 시트를 찾지 못했습니다. 이 화면에서 받은 나이스용 엑셀 형식으로 맞춰 주세요.');
+  return out;
+}
+function neisFileName(area, subj, ext) {
+  return M.year + '_나이스올리기_' + (area === 'all' ? '전체영역' : (NEIS_LABEL[area] || area).replace(/[·\s]/g, '') + (area === 'subj' && subj ? '_' + subjLabel(subj) : '')) + '.' + ext;
+}
+const NEIS_HEAD = ['학년', '반', '번호', '이름', '영역', '과목', '내용', '글자 수', '바이트', '바이트 한도', '확인'];
+const neisLine = r => [r.grade, r.cls, r.no, r.name, NEIS_LABEL[r.area] || r.area, r.area === 'subj' ? subjLabel(r.subj) : '', r.text, r.chars, r.bytes, r.lim.bytes || '', r.st.map(x => x[1]).join(' · ') || '이상 없음'];
+async function neisExportXlsx(rows, area, subj) {
+  const X = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  const wb = X.utils.book_new();
+  const ws = X.utils.aoa_to_sheet([NEIS_HEAD].concat(rows.map(neisLine)));
+  ws['!cols'] = [5, 4, 5, 8, 18, 10, 90, 7, 7, 9, 30].map(w => ({ wch: w }));
+  ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length, c: NEIS_HEAD.length - 1 } }) };
+  X.utils.book_append_sheet(wb, ws, '나이스올리기');
+  const bad = rows.filter(r => !r.ok).length;
+  const guide = X.utils.aoa_to_sheet([['나이스 올리기 자료 — ' + M.year + '학년도'], ['한 줄에 학생 한 명 · 한 영역(교과는 과목)입니다. 학년·반·번호·이름·영역·과목·내용 칸 이름은 바꾸지 마세요(다시 가져올 때 씁니다).'],
+    ['바이트: 한글 3바이트, 영문·숫자·띄어쓰기 1바이트, 줄바꿈 2바이트로 셉니다.'], ['"확인" 칸이 "이상 없음"이 아닌 학생 ' + bad + '명은 나이스에 넣기 전에 살펴보세요.'],
+    ['나이스에 넣은 뒤 [저장]은 선생님이 직접 누릅니다.'], ['🔒 이 파일에는 학생 기록이 들어 있습니다. 선생님 컴퓨터에만 두고, 공유 폴더·메신저·GitHub에 올리지 마세요.']]);
+  guide['!cols'] = [{ wch: 110 }];
+  X.utils.book_append_sheet(wb, guide, '안내');
+  X.writeFile(wb, neisFileName(area, subj, 'xlsx'));
+}
+/** 확장 프로그램(2단계)에 넘길 자료: 문제 없는 줄만 */
+function neisPayload(rows) {
+  return JSON.stringify({ app: 'teacher-master', kind: 'neis-upload', v: 1, year: M.year, at: new Date().toISOString(),
+    rows: rows.filter(r => r.ok).map(r => ({ grade: r.grade, cls: r.cls, no: r.no, name: r.name, area: r.area, areaLabel: NEIS_LABEL[r.area], subj: r.subj, text: r.text, bytes: r.bytes, byteLimit: r.lim.bytes })) });
+}
+
+function yNeis(el) {
+  const U = neisUI, lim = neisLimits(), K = neisClass();
+  const src = U.imported ? U.imported.rows : neisRowsFromApp(U.area, U.subj);
+  const rows = neisCheck(U.imported ? src.filter(r => U.area === 'all' || (r.area === U.area && (U.area !== 'subj' || !U.subj || r.subj === U.subj))) : src);
+  const bad = rows.filter(r => !r.ok), empty = rows.filter(r => !r.text).length, over = rows.filter(r => r.st.some(x => /초과/.test(x[1]))).length;
+  const gold = rows.filter(r => r.ok && r.st.length).length, shown = U.onlyBad ? rows.filter(r => r.st.length) : rows;
+  const subjOpts = SUBJECTS.map(x => `<option value="${x}" ${U.subj === x ? 'selected' : ''}>${subjLabel(x)}</option>`).join('');
+  el.innerHTML = `
+  <div class="note" style="margin-bottom:12px">🏫 <b>나이스 올리기</b>는 앱에서 쓴 학생별 글을 나이스 입력 화면에 넣기 위한 준비 화면입니다. ① 영역을 고르고 ② 글자 수·바이트를 확인한 뒤 ③ 나이스용 엑셀을 받습니다. 학생 글은 이 컴퓨터 안에서만 다루고 외부로 보내지 않습니다. 나이스의 <b>[저장]</b>은 언제나 선생님이 직접 누릅니다.</div>
+  <div class="card"><h3>학급 · 제한</h3>
+    <div class="grid g4"><div><label class="f">학년</label><input type="text" id="nGrade" value="${esc(K.grade)}" placeholder="예: 3"></div><div><label class="f">반</label><input type="text" id="nCls" value="${esc(K.cls)}" placeholder="예: 2"></div></div>
+    <div class="grid g4" style="margin-top:8px">${NEIS_AREAS.map(([k, n]) => `<div><label class="f">${n} 바이트 한도 <span class="small muted">(글자 ${lim[k].chars}자)</span></label><input type="number" data-nb="${k}" value="${lim[k].bytes}"></div>`).join('')}</div>
+    <div class="row" style="margin-top:8px"><span class="small muted">글자 수 제한은 <a href="#base/settings">연결 · 설정</a>에서 바꿉니다. 바이트 한도는 학교 기재요령·나이스 화면에 맞게 고쳐 주세요. (행동특성 및 종합의견은 보통 1,500바이트)</span><span class="sp"></span><button class="btn sm pri" id="nSave">학급 · 한도 저장</button></div></div>
+  <div class="card"><h3>① 영역 고르기</h3><div class="row">
+    <select id="nArea" style="width:auto">${NEIS_AREAS.map(([k, n]) => `<option value="${k}" ${U.area === k ? 'selected' : ''}>${n}</option>`).join('')}<option value="all" ${U.area === 'all' ? 'selected' : ''}>모든 영역 한꺼번에</option></select>
+    ${U.area === 'subj' ? `<select id="nSubj" style="width:auto"><option value="">글이 있는 모든 과목</option>${subjOpts}</select>` : ''}
+    <label><input type="checkbox" id="nBad" ${U.onlyBad ? 'checked' : ''}> 살펴볼 학생만 보기</label><span class="sp"></span>
+    ${U.imported ? `<span class="tag blue">가져온 파일: ${esc(U.imported.name)}</span><button class="btn sm" id="nBack">앱의 글로 돌아가기</button>` : '<span class="tag">앱에서 쓴 글</span>'}</div></div>
+  <div class="card"><h3>② 미리보기 · 바이트 검사</h3>
+    <div class="grid g4"><div class="stat"><b>${rows.length - bad.length}/${rows.length}</b><span>바로 넣을 수 있음</span></div><div class="stat"><b>${empty}</b><span>비어 있음</span></div><div class="stat"><b>${over}</b><span>글자 수 · 바이트 초과</span></div><div class="stat"><b>${bad.length - empty - over > 0 ? bad.length - empty - over : 0} · ${gold}</b><span>고칠 것 · 살펴볼 것</span></div></div>
+    ${bad.length ? `<p class="small" style="margin:8px 0;color:var(--warn)">빨간 표시가 있는 ${bad.length}줄은 나이스에 넣지 않습니다. 고친 뒤 다시 확인해 주세요.</p>` : rows.length ? '<p class="small muted" style="margin:8px 0">모든 줄이 제한 안에 있습니다. 노란 표시는 넣을 수는 있지만 한 번 더 살펴보면 좋은 것입니다.</p>' : ''}
+    <div style="max-height:560px;overflow:auto"><table class="t"><thead><tr><th>번호</th><th>이름</th>${U.area === 'all' || U.area === 'subj' ? '<th>영역 · 과목</th>' : ''}<th>내용</th><th style="white-space:nowrap">글자 수</th><th>바이트</th><th>확인</th></tr></thead><tbody>
+    ${shown.map(r => `<tr><td>${esc(r.no)}</td><td style="white-space:nowrap">${esc(r.name)}</td>${U.area === 'all' || U.area === 'subj' ? `<td class="small" style="white-space:nowrap">${esc(r.area === 'subj' ? subjLabel(r.subj) : NEIS_LABEL[r.area] || r.area)}</td>` : ''}
+      <td class="small" style="min-width:320px">${r.text ? `<div style="max-height:84px;overflow:auto;white-space:pre-wrap">${esc(r.text)}</div>` : '<span class="muted">(비어 있음)</span>'}</td>
+      <td class="counter ${r.lim.chars && r.chars > r.lim.chars ? 'over' : ''}" style="white-space:nowrap">${r.chars}/${r.lim.chars || '-'}</td><td class="counter ${r.lim.bytes && r.bytes > r.lim.bytes ? 'over' : ''}" style="white-space:nowrap">${r.bytes}/${r.lim.bytes || '-'}</td>
+      <td>${r.st.length ? r.st.map(x => `<span class="tag ${x[0]}">${esc(x[1])}</span>`).join(' ') : '<span class="tag">이상 없음</span>'}</td></tr>`).join('') || `<tr><td colspan="7" class="muted">${rows.length ? '살펴볼 학생이 없습니다.' : '이 영역에 학생이 없습니다.'}</td></tr>`}
+    </tbody></table></div></div>
+  <div class="card"><h3>③ 나이스용 엑셀</h3><div class="row">
+    <button class="btn pri" id="nXl">📗 나이스용 엑셀 받기 (.xlsx)</button><button class="btn" id="nCsv">CSV로 받기</button>
+    <label class="btn" title="이 화면에서 받은 엑셀을 고쳐서 다시 넣으면 미리보기·바이트 검사를 다시 합니다 (앱의 글은 바뀌지 않음)">엑셀 · CSV 가져와서 검사<input type="file" id="nFile" accept=".xlsx,.csv" class="hidden"></label>
+    <span class="sp"></span><button class="btn" id="nCopy" title="2단계 확장 프로그램이 읽는 자료입니다. 빨간 표시가 없는 줄만 담습니다">확장 프로그램용 자료 복사</button></div>
+    <p class="small muted">한 줄 형식: 학년 | 반 | 번호 | 이름 | 영역 | 과목(교과일 때) | 내용. 영역마다 따로 받거나 "모든 영역 한꺼번에"로 받을 수 있습니다. 🔒 받은 파일에는 학생 기록이 들어 있으니 선생님 컴퓨터에만 두세요.</p></div>
+  <div class="card"><h3>④ 나이스에 넣기 (준비 중)</h3>
+    <p class="small">크롬 · 엣지 확장 프로그램이 나이스 입력 화면의 학생 목록(번호 · 이름)을 읽어, 번호와 이름이 모두 맞는 학생 칸에만 글을 넣습니다. 안 맞는 학생은 건너뛰고 목록으로 보여 줍니다. 이미 글이 있는 칸은 덮어쓸지 묻고, <b>[저장]은 절대 자동으로 누르지 않습니다.</b> 지금은 행동특성 및 종합의견부터 시험할 준비를 하고 있습니다.</p>
+    <p class="small muted">학교 · 교육청에 나이스 화면 자동 입력 도구 사용 지침이 있는지 먼저 확인해 주세요.</p></div>`;
+  $('nArea').onchange = () => { U.area = $('nArea').value; U.subj = ''; yNeis(el); };
+  if ($('nSubj')) $('nSubj').onchange = () => { U.subj = $('nSubj').value; yNeis(el); };
+  $('nBad').onchange = () => { U.onlyBad = $('nBad').checked; yNeis(el); };
+  if ($('nBack')) $('nBack').onclick = () => { U.imported = null; yNeis(el); };
+  $('nSave').onclick = async () => {
+    const N = M.settings.neis = Object.assign({}, M.settings.neis || {}, { grade: $('nGrade').value.trim(), cls: $('nCls').value.trim(), bytes: {} });
+    el.querySelectorAll('[data-nb]').forEach(i => { const v = Number(i.value); if (v > 0 && v !== lim[i.dataset.nb].chars * 3) N.bytes[i.dataset.nb] = v; });
+    await saveSettings(); yNeis(el);
+  };
+  $('nXl').onclick = async () => {
+    if (!rows.length) return toast('받을 학생이 없습니다.');
+    busy('나이스용 엑셀 만드는 중...', 50);
+    try { await neisExportXlsx(rows, U.area, U.subj); toast('나이스용 엑셀을 받았습니다.' + (bad.length ? ' 빨간 표시 ' + bad.length + '줄은 고친 뒤 넣어 주세요.' : ''), 5000); } catch (e) { toast('만들지 못했습니다: ' + e.message, 6000); }
+    busy(null);
+  };
+  $('nCsv').onclick = () => { if (!rows.length) return toast('받을 학생이 없습니다.'); downloadCsv(neisFileName(U.area, U.subj, 'csv'), [NEIS_HEAD].concat(rows.map(neisLine))); };
+  $('nFile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    busy('파일 읽는 중...', 50);
+    try { const r = await neisReadFile(f); U.imported = { name: f.name, rows: r }; const ks = Array.from(new Set(r.map(x => x.area))); U.area = ks.length === 1 && NEIS_LABEL[ks[0]] ? ks[0] : 'all'; U.subj = ''; toast(r.length + '줄을 읽었습니다. 앱의 글은 바뀌지 않습니다.', 4000); } catch (er) { toast(er.message, 6000); }
+    busy(null); yNeis(el);
+  };
+  $('nCopy').onclick = () => {
+    const ok = rows.filter(r => r.ok).length; if (!ok) return toast('넣을 수 있는 줄이 없습니다.');
+    if (!confirm('빨간 표시가 없는 ' + ok + '줄을 복사합니다. 학생 글이 들어 있으니 나이스 올리기 확장 프로그램에만 붙여 넣어 주세요.')) return;
+    navigator.clipboard.writeText(neisPayload(rows)).then(() => toast(ok + '줄을 복사했습니다. 확장 프로그램 창에 붙여 넣으세요.', 5000), () => toast('복사하지 못했습니다. 다시 눌러 주세요.'));
+  };
 }
 
 /* ---------------- 파일 내려받기 ---------------- */
