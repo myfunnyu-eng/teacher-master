@@ -1673,24 +1673,41 @@ function neisAreaKey(label, subj) {
   return t;
 }
 /** 나이스용 엑셀(.xlsx/.csv) 읽기: 머리줄에서 학년·반·번호·이름·영역·과목·내용 칸을 찾음 */
+/** 칸 이름 → 영역: "행동특성 및 종합의견", "창체(자율·자치)", "동아리", "국어", "교과 국어" 등 */
+function neisColArea(h) {
+  const t = String(h || '').replace(/\s/g, ''), sj = t.replace(/^교과/, '').replace(/^학교자율시간$/, '학교자율');
+  if (SUBJECTS.includes(sj)) return { area: 'subj', subj: sj };
+  const k = neisAreaKey(t, '');
+  return NEIS_LABEL[k] && k !== 'subj' ? { area: k, subj: '' } : null;
+}
+/** 엑셀(.xlsx/.csv) 읽기. 두 가지 모양을 모두 읽음
+ *  ① 나이스용: 학년·반·번호·이름·영역·과목·내용 칸
+ *  ② 평어 모음: 번호·이름 + 영역(또는 과목) 이름이 붙은 칸들 (최종 평어 엑셀, 평어모음 CSV, 선생님이 만든 표) */
 async function neisReadFile(f) {
   const X = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
   const wb = /\.csv$/i.test(f.name) ? X.read(await f.text(), { type: 'string' }) : X.read(await f.arrayBuffer());
-  const out = [];
+  const K = neisClass(), out = [], at = {};
+  const add = r => {
+    r.grade = r.grade || K.grade; r.cls = r.cls || K.cls;
+    const k = r.area + '|' + r.subj + '|' + r.no;
+    if (at[k] === undefined) { at[k] = out.length; out.push(r); } else if (!out[at[k]].text && r.text) out[at[k]] = r;
+  };
   wb.SheetNames.forEach(sn => {
     const aoa = X.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: '' });
-    const hi = aoa.findIndex(r => r.some(c => String(c).trim() === '번호') && r.some(c => String(c).trim() === '내용'));
+    const hi = aoa.findIndex(r => r.some(c => String(c).trim() === '번호') && r.some(c => /^(이름|성명|내용)$/.test(String(c).trim())));
     if (hi < 0) return;
     const H = aoa[hi].map(c => String(c).trim()), col = n => H.indexOf(n);
-    const c = { grade: col('학년'), cls: col('반'), no: col('번호'), name: col('이름'), area: col('영역'), subj: col('과목'), text: col('내용') };
+    const c = { grade: col('학년'), cls: col('반'), no: col('번호'), name: col('이름') >= 0 ? col('이름') : col('성명'), area: col('영역'), subj: col('과목'), text: col('내용') };
+    const areaCols = c.text >= 0 ? [] : H.map((h, i) => [i, neisColArea(h)]).filter(x => x[1]);
     aoa.slice(hi + 1).forEach(r => {
-      const g = k => c[k] >= 0 ? String(r[c[k]] === undefined ? '' : r[c[k]]).trim() : '';
-      if (!g('no') && !g('name') && !g('text')) return;
-      const subj = g('subj').replace(/^학교자율시간$/, '학교자율');
-      out.push({ grade: g('grade'), cls: g('cls'), no: Number(g('no')) || g('no'), name: g('name'), area: neisAreaKey(g('area'), subj), subj, text: g('text') });
+      const g = (i) => i >= 0 ? String(r[i] === undefined ? '' : r[i]).trim() : '';
+      if (!g(c.no) && !g(c.name)) return;
+      const base = { grade: g(c.grade), cls: g(c.cls), no: Number(g(c.no)) || g(c.no), name: g(c.name) };
+      if (c.text >= 0) { const subj = g(c.subj).replace(/^학교자율시간$/, '학교자율'); add(Object.assign(base, { area: neisAreaKey(g(c.area), subj), subj, text: g(c.text) })); }
+      else areaCols.forEach(([i, A]) => add(Object.assign({}, base, A, { text: g(i) })));
     });
   });
-  if (!out.length) throw new Error('"번호"와 "내용" 칸이 있는 시트를 찾지 못했습니다. 이 화면에서 받은 나이스용 엑셀 형식으로 맞춰 주세요.');
+  if (!out.length) throw new Error('"번호"·"이름" 칸과 영역(예: 행동특성 및 종합의견) 칸이 있는 시트를 찾지 못했습니다.');
   return out;
 }
 function neisFileName(area, subj, ext) {
