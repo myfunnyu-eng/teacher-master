@@ -20,6 +20,25 @@ export function measure(t) {
   return { chars: [...t].length, bytes: b };
 }
 
+/* ---------- 한 글 안 반복 표현 찾기 ----------
+ * 교과 용어(자리, 계산 등)는 반복이 자연스러우므로 세지 않음. 꾸밈 표현만 봄:
+ * 자주 겹치는 꾸밈말 3번 이상 · 상투 구절 2번 이상 · '~게/~히'가 든 두 어절 구절 2번 이상 */
+const REP_STOP = new Set(['친구', '친구들', '활동', '학생', '자신', '수업', '시간', '다른', '함께', '통해', '대한', '더욱', '앞으로', '1인', '1역', '모둠', '그리고', '바탕', '모습', '마음', '교육', '체험', '경험', '만큼', '동안', '참여', '무게']);
+const REP_FILLER = ['꾸준', '성실', '책임감', '적극', '끝까지', '스스로', '열심히', '차분', '즐겁게', '돋보', '뛰어'];
+const REP_PHRASE = ['모습을 보', '태도를 지', '것으로 기대', '모습이 돋보', '자세가 돋보'];
+const repStem = w => w.replace(/[.,!?~·()"'‘’“”]/g, '').replace(/(으로써|으로|에서|에게|까지|부터|처럼|보다|하며|하고|하여|해서|하는|하게|하기|했으며|했고|이며|이고|이라|이나|과|와|을|를|이|가|은|는|에|의|도|로|만|며|고|한|할|함|임)$/, '');
+export function repeats(text) {
+  const t = String(text || ''), found = [];
+  const has = w => found.some(x => x.indexOf(w) >= 0 || w.indexOf(x.split(' ')[0].replace(/"/g, '')) >= 0);
+  REP_PHRASE.forEach(f => { const n = t.split(f).length - 1; if (n >= 2) found.push('"' + f + '~" ' + n + '번'); });
+  REP_FILLER.forEach(f => { const n = t.split(f).length - 1; if (n >= 3 && !has(f)) found.push(f + ' ' + n + '번'); });
+  const st = t.split(/\s+/).map(repStem).filter(w => w.length >= 2);
+  const bi = {};
+  for (let i = 0; i + 1 < st.length; i++) { if (REP_STOP.has(st[i]) || REP_STOP.has(st[i + 1]) || !/(게|히)$/.test(st[i]) && !/(게|히)$/.test(st[i + 1])) continue; const k = st[i] + ' ' + st[i + 1]; bi[k] = (bi[k] || 0) + 1; }
+  Object.keys(bi).filter(k => bi[k] >= 2 && !has(k)).forEach(k => found.push('"' + k + '" ' + bi[k] + '번'));
+  return found.slice(0, 6);
+}
+
 /* ---------- 점검: 금지어, 이름, 문체 ---------- */
 export function check(text, limitChars) {
   const t = String(text || ''), out = [];
@@ -34,6 +53,8 @@ export function check(text, limitChars) {
   const sents = t.split(/(?<=\.)\s+/).filter(s => s.trim());
   const bad = sents.filter(s => !/(함|임|됨|음|짐|봄|냄|섬|줌|김|늚|있음|없음|보임|돋보임|기대됨)\.\s*$/.test(s.trim()));
   if (sents.length && bad.length) out.push({ lv: 'gold', msg: '문장 끝맺음 확인 ' + bad.length + '곳 (~함. ~임. 형태 권장)' });
+  const rep = repeats(t);
+  if (rep.length) out.push({ lv: 'gold', msg: '한 글 안에서 반복된 표현: ' + rep.join(', ') });
   if (limitChars) { const c = measure(t).chars; if (c > limitChars) out.push({ lv: 'red', msg: '글자 수 초과 (' + c + '/' + limitChars + '자)' }); }
   return out;
 }
@@ -133,6 +154,7 @@ const STYLE = [
   '- 학생 이름이나 "이 학생", "학생은" 같은 주어를 쓰지 않고 생략합니다.',
   '- 한 문단으로 쓰고 줄바꿈·번호·글머리표·따옴표·영문을 쓰지 않습니다.',
   '- 자료에 없는 사실, 수치, 상황을 지어내지 않습니다.',
+  '- [반복 금지] 한 글 안에서 같은 낱말이나 비슷한 표현(예: 꾸준히, 성실하게, 책임감 있게, 적극적으로, 끝까지, ~하는 모습을 보임, ~하는 태도를 지님)을 두 번 쓰지 않습니다. 문장마다 다른 장면을 다른 표현으로 쓰고, 같은 내용을 말만 바꾸어 다시 쓰지 않습니다.',
   '- "토의", "토의함", "토론함"이라는 낱말은 쓰지 않고 "이야기를 나눔"(예: "모둠별로 이야기를 나누어 ~함.")으로 씁니다.',
   '- 다음은 기재 금지: 대회·수상·인증시험·자격증·어학연수·해외활동·사교육·특정 대학/기관/상호명·부모의 직업이나 사회경제적 지위 암시, 결석 사유나 질병 등 민감 정보.'
 ].join('\n');
