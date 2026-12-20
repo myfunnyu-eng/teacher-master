@@ -1675,7 +1675,7 @@ function neisAreaKey(label, subj) {
 /** 나이스용 엑셀(.xlsx/.csv) 읽기: 머리줄에서 학년·반·번호·이름·영역·과목·내용 칸을 찾음 */
 /** 칸 이름 → 영역: "행동특성 및 종합의견", "창체(자율·자치)", "동아리", "국어", "교과 국어" 등 */
 function neisColArea(h) {
-  const t = String(h || '').replace(/\s/g, ''), sj = t.replace(/^교과/, '').replace(/^학교자율시간$/, '학교자율');
+  const t = String(h || '').replace(/\(.*$/, '').replace(/\s/g, '').replace(/^창체/, ''), sj = t.replace(/^교과/, '').replace(/^학교자율시간$/, '학교자율');
   if (SUBJECTS.includes(sj)) return { area: 'subj', subj: sj };
   const k = neisAreaKey(t, '');
   return NEIS_LABEL[k] && k !== 'subj' ? { area: k, subj: '' } : null;
@@ -1686,11 +1686,15 @@ function neisColArea(h) {
 async function neisReadFile(f) {
   const X = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
   const wb = /\.csv$/i.test(f.name) ? X.read(await f.text(), { type: 'string' }) : X.read(await f.arrayBuffer());
-  const K = neisClass(), out = [], at = {};
-  const add = r => {
+  const K = neisClass(), out = [], at = {}, pri = [];
+  let differ = 0;
+  // 영역 하나만 있는 시트(예: "행동특성 및 종합의견" 시트)가 여러 영역을 모은 시트(예: "한눈에")보다 앞섬
+  const add = (r, p) => {
     r.grade = r.grade || K.grade; r.cls = r.cls || K.cls;
-    const k = r.area + '|' + r.subj + '|' + r.no;
-    if (at[k] === undefined) { at[k] = out.length; out.push(r); } else if (!out[at[k]].text && r.text) out[at[k]] = r;
+    const k = r.area + '|' + r.subj + '|' + r.no, j = at[k];
+    if (j === undefined) { at[k] = out.length; out.push(r); pri.push(p); return; }
+    if (out[j].text && r.text && out[j].text !== r.text) differ++;
+    if ((p > pri[j] && r.text) || (!out[j].text && r.text)) { out[j] = r; pri[j] = Math.max(p, pri[j]); }
   };
   wb.SheetNames.forEach(sn => {
     const aoa = X.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: '' });
@@ -1698,17 +1702,51 @@ async function neisReadFile(f) {
     if (hi < 0) return;
     const H = aoa[hi].map(c => String(c).trim()), col = n => H.indexOf(n);
     const c = { grade: col('학년'), cls: col('반'), no: col('번호'), name: col('이름') >= 0 ? col('이름') : col('성명'), area: col('영역'), subj: col('과목'), text: col('내용') };
-    const areaCols = c.text >= 0 ? [] : H.map((h, i) => [i, neisColArea(h)]).filter(x => x[1]);
+    let areaCols = c.text >= 0 ? [] : H.map((h, i) => [i, neisColArea(h)]).filter(x => x[1]);
+    const sheetA = neisColArea(sn), gen = H.findIndex(h => /^평어|^글$|^최종/.test(h));
+    if (c.text < 0 && !areaCols.length && sheetA && gen >= 0) areaCols = [[gen, sheetA]];
+    const p = areaCols.length === 1 || c.text >= 0 ? 2 : 1;
     aoa.slice(hi + 1).forEach(r => {
       const g = (i) => i >= 0 ? String(r[i] === undefined ? '' : r[i]).trim() : '';
       if (!g(c.no) && !g(c.name)) return;
       const base = { grade: g(c.grade), cls: g(c.cls), no: Number(g(c.no)) || g(c.no), name: g(c.name) };
-      if (c.text >= 0) { const subj = g(c.subj).replace(/^학교자율시간$/, '학교자율'); add(Object.assign(base, { area: neisAreaKey(g(c.area), subj), subj, text: g(c.text) })); }
-      else areaCols.forEach(([i, A]) => add(Object.assign({}, base, A, { text: g(i) })));
+      if (c.text >= 0) { const subj = g(c.subj).replace(/^학교자율시간$/, '학교자율'); add(Object.assign(base, { area: neisAreaKey(g(c.area), subj), subj, text: g(c.text) }), p); }
+      else areaCols.forEach(([i, A]) => add(Object.assign({}, base, A, { text: g(i) }), p));
     });
   });
   if (!out.length) throw new Error('"번호"·"이름" 칸과 영역(예: 행동특성 및 종합의견) 칸이 있는 시트를 찾지 못했습니다.');
+  out.differ = differ;
   return out;
+}
+/** 가져온 엑셀 글 → 앱 평어(초안). 번호와 이름이 모두 맞는 학생만. 빈 글은 앱 글을 지우지 않음. 바꾸기 전 글은 되돌리기 목록에 남김 */
+function neisApplyPlan(rows, withLocked) {
+  const plan = [], skip = [];
+  rows.forEach(r => {
+    if (!r.text) return;
+    const st = M.roster.find(s => String(s.no) === String(r.no) && nameKey(s.name) === nameKey(r.name));
+    if (!st) return skip.push(r.no + '번 ' + r.name + ' — 명부에 번호·이름이 맞는 학생 없음');
+    const d = D(st.id), C = d.chang = d.chang || {};
+    const obj = r.area === 'haeng' ? (d.haeng = d.haeng || {}) : r.area === 'subj' ? ((d.subj = d.subj || {})[r.subj] = d.subj[r.subj] || {}) : C;
+    const key = { haeng: 'text', subj: 'text', jayul: 'jayul', dong: 'dong', jinro: 'jinro' }[r.area];
+    if (!key) return;
+    const cur = String(obj[key] || '').trim();
+    if (cur === r.text) return;
+    if (obj.locked && !withLocked) return skip.push(r.no + '번 ' + r.name + ' · ' + (r.area === 'subj' ? subjLabel(r.subj) : NEIS_LABEL[r.area]) + ' — 앱에서 확정한 글이라 건너뜀');
+    plan.push({ st, obj, key, r, cur });
+  });
+  return { plan, skip };
+}
+async function neisApply(plan) {
+  const ids = new Set();
+  plan.forEach(({ st, obj, key, r, cur }) => {
+    pushHist(obj, cur);
+    obj[key] = r.text;
+    if (key === 'jayul') obj.text = r.text;
+    obj.genAt = Date.now(); obj.fromXl = true;
+    ids.add(st.id);
+  });
+  for (const id of ids) await saveDraft(id, true);
+  return ids.size;
 }
 function neisFileName(area, subj, ext) {
   return M.year + '_나이스올리기_' + (area === 'all' ? '전체영역' : (NEIS_LABEL[area] || area).replace(/[·\s]/g, '') + (area === 'subj' && subj ? '_' + subjLabel(subj) : '')) + '.' + ext;
@@ -1753,7 +1791,8 @@ function yNeis(el) {
     <select id="nArea" style="width:auto">${NEIS_AREAS.map(([k, n]) => `<option value="${k}" ${U.area === k ? 'selected' : ''}>${n}</option>`).join('')}<option value="all" ${U.area === 'all' ? 'selected' : ''}>모든 영역 한꺼번에</option></select>
     ${U.area === 'subj' ? `<select id="nSubj" style="width:auto"><option value="">글이 있는 모든 과목</option>${subjOpts}</select>` : ''}
     <label><input type="checkbox" id="nBad" ${U.onlyBad ? 'checked' : ''}> 살펴볼 학생만 보기</label><span class="sp"></span>
-    ${U.imported ? `<span class="tag blue">가져온 파일: ${esc(U.imported.name)}</span><button class="btn sm" id="nBack">앱의 글로 돌아가기</button>` : '<span class="tag">앱에서 쓴 글</span>'}</div></div>
+    ${U.imported ? `<span class="tag blue">가져온 파일: ${esc(U.imported.name)}</span><button class="btn sm" id="nBack">앱의 글로 돌아가기</button>` : '<span class="tag">앱에서 쓴 글</span>'}</div>
+    ${U.imported ? `<div class="row" style="margin-top:8px"><button class="btn sm pri" id="nApply" title="지금 보이는 영역의 글을 앱의 평어 칸에 넣습니다. 바꾸기 전 글은 각 평어 메뉴의 되돌리기로 돌아갈 수 있습니다">이 글을 앱 평어로 넣기</button><label class="small"><input type="checkbox" id="nLocked"> 앱에서 확정한 글도 바꾸기</label><span class="small muted">번호와 이름이 모두 맞는 학생만 넣고, 엑셀에서 빈 칸은 앱의 글을 지우지 않습니다.</span></div>` : ''}</div>
   <div class="card"><h3>② 미리보기 · 바이트 검사</h3>
     <div class="grid g4"><div class="stat"><b>${rows.length - bad.length}/${rows.length}</b><span>바로 넣을 수 있음</span></div><div class="stat"><b>${empty}</b><span>비어 있음</span></div><div class="stat"><b>${over}</b><span>글자 수 · 바이트 초과</span></div><div class="stat"><b>${bad.length - empty - over > 0 ? bad.length - empty - over : 0} · ${gold}</b><span>고칠 것 · 살펴볼 것</span></div></div>
     ${bad.length ? `<p class="small" style="margin:8px 0;color:var(--warn)">빨간 표시가 있는 ${bad.length}줄은 나이스에 넣지 않습니다. 고친 뒤 다시 확인해 주세요.</p>` : rows.length ? '<p class="small muted" style="margin:8px 0">모든 줄이 제한 안에 있습니다. 노란 표시는 넣을 수는 있지만 한 번 더 살펴보면 좋은 것입니다.</p>' : ''}
@@ -1790,8 +1829,19 @@ function yNeis(el) {
   $('nFile').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     busy('파일 읽는 중...', 50);
-    try { const r = await neisReadFile(f); U.imported = { name: f.name, rows: r }; const ks = Array.from(new Set(r.map(x => x.area))); U.area = ks.length === 1 && NEIS_LABEL[ks[0]] ? ks[0] : 'all'; U.subj = ''; toast(r.length + '줄을 읽었습니다. 앱의 글은 바뀌지 않습니다.', 4000); } catch (er) { toast(er.message, 6000); }
+    try { const r = await neisReadFile(f); U.imported = { name: f.name, rows: r }; const ks = Array.from(new Set(r.map(x => x.area))); U.area = ks.length === 1 && NEIS_LABEL[ks[0]] ? ks[0] : 'all'; U.subj = ''; toast(r.length + '줄을 읽었습니다. 앱의 글은 아직 바뀌지 않습니다.' + (r.differ ? ' (영역 시트와 한눈에 시트의 글이 다른 곳 ' + r.differ + '곳은 영역 시트 글을 씁니다)' : ''), 6000); } catch (er) { toast(er.message, 6000); }
     busy(null); yNeis(el);
+  };
+  if ($('nApply')) $('nApply').onclick = async () => {
+    const { plan, skip } = neisApplyPlan(rows, $('nLocked').checked);
+    if (!plan.length) return toast(skip.length ? '넣을 글이 없습니다. ' + skip.slice(0, 3).join(' / ') : '앱의 글과 모두 같습니다. 바꿀 것이 없습니다.', 6000);
+    const by = {}; plan.forEach(x => { const k = x.r.area === 'subj' ? subjLabel(x.r.subj) : NEIS_LABEL[x.r.area]; by[k] = (by[k] || 0) + 1; });
+    if (!confirm('엑셀 글로 앱 평어 ' + plan.length + '칸을 바꿉니다.\n' + Object.keys(by).map(k => '· ' + k + ' ' + by[k] + '명').join('\n')
+      + (skip.length ? '\n\n건너뜀 ' + skip.length + '건:\n' + skip.slice(0, 8).join('\n') + (skip.length > 8 ? '\n…' : '') : '')
+      + '\n\n바꾸기 전 글은 각 평어 메뉴의 되돌리기로 돌아갈 수 있습니다. 계속할까요?')) return;
+    busy('앱 평어에 넣는 중...', 50);
+    try { const n = await neisApply(plan); toast(n + '명 · ' + plan.length + '칸을 엑셀 글로 바꿨습니다.', 5000); } catch (e) { toast('넣지 못했습니다: ' + e.message, 6000); }
+    busy(null);
   };
   $('nCopy').onclick = () => {
     const ok = rows.filter(r => r.ok).length; if (!ok) return toast('넣을 수 있는 줄이 없습니다.');
