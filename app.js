@@ -7,6 +7,7 @@ import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster,
 import * as AI from './ai.js';
 import * as DY from './daily.js';
 import { buildPrompts } from './prompts.js';
+import { neisGuideHTML, bindNeisGuide } from './neis-guide.js';
 import { subjUnits, chosenUnits, pickUnits, markPicked, sentsHi, parseBankText } from './subjsrc.js';
 
 const CFG = window.TM_CONFIG;
@@ -1781,7 +1782,16 @@ function yNeis(el) {
   const bad = rows.filter(r => !r.ok), empty = rows.filter(r => !r.text).length, over = rows.filter(r => r.st.some(x => /초과/.test(x[1]))).length;
   const gold = rows.filter(r => r.ok && r.st.length).length, shown = U.onlyBad ? rows.filter(r => r.st.length) : rows;
   const subjOpts = SUBJECTS.map(x => `<option value="${x}" ${U.subj === x ? 'selected' : ''}>${subjLabel(x)}</option>`).join('');
+  if (U.guide) {
+    el.innerHTML = `<div class="row" style="margin-bottom:12px"><button class="btn pri" id="nGuideClose">← 나이스 올리기 화면으로 돌아가기</button></div>` + neisGuideHTML()
+      + `<div class="row"><button class="btn pri" id="nGuideClose2">← 나이스 올리기 화면으로 돌아가기</button></div>`;
+    bindNeisGuide(el);
+    const back = () => { U.guide = false; yNeis(el); window.scrollTo(0, 0); };
+    $('nGuideClose').onclick = back; $('nGuideClose2').onclick = back;
+    return;
+  }
   el.innerHTML = `
+  <div class="row" style="margin-bottom:10px"><button class="btn pri" id="nGuide">📘 처음이라면: 그림 설명서 보기</button><span class="small muted">통합앱 → 확장 프로그램 → 나이스 [저장]까지 그림으로 차근차근 보여 줍니다.</span></div>
   <div class="note" style="margin-bottom:12px">🏫 <b>나이스 올리기</b>는 앱에서 쓴 학생별 글을 나이스 입력 화면에 넣기 위한 준비 화면입니다. ① 영역을 고르고 ② 글자 수·바이트를 확인한 뒤 ③ 나이스용 엑셀을 받습니다. 학생 글은 이 컴퓨터 안에서만 다루고 외부로 보내지 않습니다. 나이스의 <b>[저장]</b>은 언제나 선생님이 직접 누릅니다.</div>
   <div class="card"><h3>학급 · 제한</h3>
     <div class="grid g4"><div><label class="f">학년</label><input type="text" id="nGrade" value="${esc(K.grade)}" placeholder="예: 3"></div><div><label class="f">반</label><input type="text" id="nCls" value="${esc(K.cls)}" placeholder="예: 2"></div></div>
@@ -1807,9 +1817,11 @@ function yNeis(el) {
     <label class="btn" title="이 화면에서 받은 엑셀을 고쳐서 다시 넣으면 미리보기·바이트 검사를 다시 합니다 (앱의 글은 바뀌지 않음)">엑셀 · CSV 가져와서 검사<input type="file" id="nFile" accept=".xlsx,.csv" class="hidden"></label>
     <span class="sp"></span><button class="btn" id="nCopy" title="2단계 확장 프로그램이 읽는 자료입니다. 빨간 표시가 없는 줄만 담습니다">확장 프로그램용 자료 복사</button></div>
     <p class="small muted">한 줄 형식: 학년 | 반 | 번호 | 이름 | 영역 | 과목(교과일 때) | 내용. 영역마다 따로 받거나 "모든 영역 한꺼번에"로 받을 수 있습니다. 🔒 받은 파일에는 학생 기록이 들어 있으니 선생님 컴퓨터에만 두세요.</p></div>
-  <div class="card"><h3>④ 나이스에 넣기 (준비 중)</h3>
-    <p class="small">크롬 · 엣지 확장 프로그램이 나이스 입력 화면의 학생 목록(번호 · 이름)을 읽어, 번호와 이름이 모두 맞는 학생 칸에만 글을 넣습니다. 안 맞는 학생은 건너뛰고 목록으로 보여 줍니다. 이미 글이 있는 칸은 덮어쓸지 묻고, <b>[저장]은 절대 자동으로 누르지 않습니다.</b> 지금은 행동특성 및 종합의견부터 시험할 준비를 하고 있습니다.</p>
+  <div class="card"><h3>④ 나이스에 넣기 (확장 프로그램)</h3>
+    <p class="small">웨일 · 크롬 · 엣지 확장 프로그램 <b>나이스 올리기</b>가 나이스 입력 화면의 학생 목록(번호 · 이름)을 읽어, 번호와 이름이 모두 맞는 학생 칸에만 글을 넣습니다. 안 맞는 학생은 건너뛰고 목록으로 보여 줍니다. 이미 글이 있는 칸은 건너뛰기 · 뒤에 붙이기 · 덮어쓰기 중에서 고르고, <b>[저장]은 절대 자동으로 누르지 않습니다.</b></p>
+    <div class="row"><button class="btn" id="nGuide2">📘 그림 설명서 보기</button></div>
     <p class="small muted">학교 · 교육청에 나이스 화면 자동 입력 도구 사용 지침이 있는지 먼저 확인해 주세요.</p></div>`;
+  $('nGuide').onclick = $('nGuide2').onclick = () => { U.guide = true; yNeis(el); window.scrollTo(0, 0); };
   $('nArea').onchange = () => { U.area = $('nArea').value; U.subj = ''; yNeis(el); };
   if ($('nSubj')) $('nSubj').onchange = () => { U.subj = $('nSubj').value; yNeis(el); };
   $('nBad').onchange = () => { U.onlyBad = $('nBad').checked; yNeis(el); };
