@@ -93,7 +93,8 @@ export async function loadPraise() {
     else if (key.indexOf('student.') === 0 && obj && obj.id) students.push(Object.assign(obj, { _order: parts[0].order }));
   });
   students.sort((a, b) => a._order - b._order);
-  return { students, config: config || {} };
+  let link = null; try { const ls = await getDoc(doc(db, 'classroom', 'rosterLink')); link = ls.exists() ? ls.data() : null; } catch (e) {}
+  return { students, config: config || {}, link };
 }
 
 /* ---------------- 포트폴리오 읽기 ---------------- */
@@ -116,7 +117,8 @@ export async function loadPortfolio() {
   });
   const settings = set && set.exists() ? set.data() : {};
   const roster = ros && ros.exists() ? (ros.data().students || []) : [];
-  return { classes, works, roster, categories: settings.categories || [], geminiKey: settings.geminiApiKey || '', geminiModel: settings.geminiModel || '' };
+  const rosterMeta = ros && ros.exists() ? { state: ros.data().state || 'open', closedLabel: ros.data().closedLabel || '', closedAt: ros.data().closedAt || 0, grade: ros.data().grade || '', cls: ros.data().cls || '' } : { state: 'open' };
+  return { classes, works, roster, rosterMeta, categories: settings.categories || [], geminiKey: settings.geminiApiKey || '', geminiModel: settings.geminiModel || '' };
 }
 
 const photoCache = new Map();
@@ -161,11 +163,18 @@ export const store = {
 /* ---------------- 다른 앱 명부 고치기 (선생님이 고른 것만, 명부 칸만) ----------------
  * ops: [{ op: 'add' | 'update' | 'remove', key(그 앱에서의 학생 열쇠), no, name, gender }]
  */
-/** 포트폴리오: 학생 제출 화면의 이름 목록 (pf_roster/main) 을 통째로 바꿈 */
-export async function writePfRoster(list) {
+/** 포트폴리오: 학생 제출 화면의 이름 목록 (pf_roster/main) 을 통째로 바꿈 (학년·반·마감 상태 칸은 그대로, extra 로 덧붙일 수 있음) */
+export async function writePfRoster(list, extra) {
   const students = list.map(s => ({ no: Number(s.no) || 0, name: String(s.name || '').trim() })).filter(s => s.name).sort((a, b) => a.no - b.no);
-  await setDoc(doc(FB.hub.db, 'pf_roster', 'main'), { students, updatedAt: Date.now() });
+  await setDoc(doc(FB.hub.db, 'pf_roster', 'main'), Object.assign({ students, updatedAt: Date.now() }, extra || {}), { merge: true });
   return students;
+}
+/** 칭찬밭: 학년도 마감(waiting) 상태일 때 새 명부를 보냄 → 칭찬밭을 열면 학생 기록을 비우고 이 명부로 새 학년도를 시작함 */
+export async function sendPraiseNewRoster(students, link, year) {
+  const list = students.map(s => ({ no: Number(s.no) || 0, name: String(s.name || '').trim(), gender: s.gender || '' })).filter(s => s.name).sort((a, b) => a.no - b.no);
+  const out = Object.assign({}, link || {}, { state: 'incoming', students: list, sentAt: Date.now(), year: String(year || '') });
+  await setDoc(doc(FB.praise.db, 'classroom', 'rosterLink'), out);
+  return out;
 }
 
 /** 칭찬밭: 학생 기록(classroom/main/records/student.*)의 이름·번호만 고치거나, 새 학생을 넣거나, 학생 기록을 지움.

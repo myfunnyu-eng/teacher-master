@@ -1,7 +1,7 @@
 /* =====================================================================
  * app.js : 화면 (트리 메뉴 · 기초데이터 · 앱별 방 · 연말 종합)
  * ===================================================================== */
-import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store, writePfRoster, writePraiseRoster, writeDiaryRoster, applyRosterOps } from './data.js';
+import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store, writePfRoster, writePraiseRoster, writeDiaryRoster, applyRosterOps, sendPraiseNewRoster } from './data.js';
 import * as FL from './flow.js';
 import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder, parseGradeSheets, xlCovered, splitCounsel, noticeFor, flowOn, splitNo } from './model.js';
 import * as AI from './ai.js';
@@ -61,6 +61,7 @@ async function start() {
   M.year = Number(M.settings.year) || defaultYear(); M.homeYear = M.year;
   await loadSources(false);
   await loadYear();
+  await rosterFlow();
   showApp(); window.onhashchange = onRoute; onRoute();
 }
 
@@ -156,7 +157,96 @@ async function saveYear(fields) {
   const cur = (await store.get('tm/y' + M.year)) || {};
   await store.set('tm/y' + M.year, Object.assign(cur, fields, { updatedAt: Date.now() }));
 }
-async function saveRoster(quiet) { await saveYear({ roster: M.roster }); if (!quiet) toast('명부를 저장했습니다.'); }
+async function saveRoster(quiet) { await saveYear({ roster: M.roster }); if (!quiet) toast('명부를 저장했습니다.'); schedulePush(); }
+
+/* ---------------- 명부 흐름: 원다이어리 → 통합앱 → 칭찬밭 · 포트폴리오 ----------------
+ * diaryGate { year, state }: closed = 원다이어리 명부를 받지 않음(학년도 마감) · open = 바뀌면 바로 받음 · 없음 = 예전처럼 화면에서 골라 가져오기
+ *   통합앱 학년도를 새 해로 바꾸면 그해는 open 으로 시작함.
+ * 칭찬밭 · 포트폴리오: 그 앱에서 [학년도 마감] → waiting. 통합앱 [새 명부 보내기] → 그 앱 명부가 새 명부로 바뀜(칭찬밭은 열 때 기록을 비우고 시작)
+ *   → 그 뒤로는 rosterAuto 로 통합앱 명부가 바뀌면 바로 보냄 (추가 · 번호·이름 고치기만. 지우기는 화면에서 직접) */
+const isHomeYear = () => !(M.homeYear && M.year !== M.homeYear);
+function gateState() { const g = M.settings.diaryGate || {}; return Number(g.year) === M.year ? (g.state || '') : ''; }
+function appLinkState(app) {
+  if (app === 'praise') return (M.praise && M.praise.link && M.praise.link.state) || 'open';
+  if (app === 'pf') return (M.pf && M.pf.rosterMeta && M.pf.rosterMeta.state) || 'open';
+  return 'open';
+}
+const autoPushOn = app => !!(M.settings.rosterAuto || {})[app] && appLinkState(app) === 'open';
+function pullDiaryRows() {
+  if (!isHomeYear() || gateState() !== 'open' || !M.diary || !flowOn('d.roster>roster')) return [];
+  const rows = (FL.rosterDiff('diary') || []).filter(r => r.type !== 'missing'), out = [];
+  rows.forEach(r => {
+    if (r.type === 'extra') { if (!r.a.name) return; M.roster.push({ id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), no: r.a.no || 0, name: r.a.name, gender: r.a.gender || '', aliases: [] }); out.push(r.a.name); return; }
+    if (r.nameDiff) { r.s.aliases = Array.from(new Set((r.s.aliases || []).concat(r.s.name))).filter(n => nameKey(n) !== nameKey(r.a.name)); r.s.name = r.a.name; }
+    if (r.noDiff && r.a.no) r.s.no = r.a.no;
+    out.push(r.a.name);
+  });
+  return out;
+}
+/** 앱을 열 때 · 자료를 새로 읽을 때: 원다이어리(열림)에서 받고 → 칭찬밭 · 포트폴리오(자동)로 보냄 */
+async function rosterFlow() {
+  if (!isHomeYear()) return;
+  try {
+    const got = pullDiaryRows();
+    if (got.length) { M.roster.sort((a, c) => a.no - c.no); await saveYear({ roster: M.roster }); toast('원다이어리 명부에서 ' + got.length + '명(' + got.slice(0, 4).join(', ') + (got.length > 4 ? ' 등' : '') + ')을 받았습니다.', 5000); }
+    await pushAuto();
+  } catch (e) { console.warn('rosterFlow', e); }
+}
+let pushTimer = null;
+function schedulePush() { if (!isHomeYear()) return; clearTimeout(pushTimer); pushTimer = setTimeout(() => pushAuto().catch(e => console.warn(e)), 800); }
+async function pushAuto() {
+  for (const app of ['praise', 'pf']) {
+    if (!autoPushOn(app)) continue;
+    const rows = (FL.rosterDiff(app) || []).filter(r => r.type !== 'extra'); if (!rows.length) continue;
+    try { await sendRosterRows(app, rows); toast(FL.APP_NAME[app] + '에 명부 ' + rows.length + '줄을 자동으로 보냈습니다.', 4000); }
+    catch (e) { console.warn(e); toast(FL.APP_NAME[app] + ' 자동 보내기 실패: ' + e.message, 6000); }
+  }
+}
+/** 고른 줄을 그 앱에 반영 (missing=추가, diff=고치기, extra=지우기) */
+async function sendRosterRows(app, rows) {
+  const adds = rows.filter(r => r.type === 'missing'), ups = rows.filter(r => r.type === 'diff'), dels = rows.filter(r => r.type === 'extra');
+  if (app === 'pf') {
+    let list = (M.pf.roster || []).map(x => ({ no: x.no, name: x.name }));
+    dels.forEach(r => { list = list.filter(x => nameKey(x.name) !== r.a.key); });
+    ups.forEach(r => { const x = list.find(y => nameKey(y.name) === r.a.key); if (x) { x.no = r.s.no; x.name = r.s.name; } });
+    adds.forEach(r => list.push({ no: r.s.no, name: r.s.name }));
+    if (M.demoMode) M.pf.roster = list.filter(x => x.name).sort((a, c) => a.no - c.no); else M.pf.roster = await writePfRoster(list);
+  } else {
+    const ops = adds.map(r => ({ op: 'add', no: r.s.no, name: r.s.name, gender: r.s.gender || '' }))
+      .concat(ups.map(r => ({ op: 'update', key: r.a.key, no: r.s.no, name: r.s.name, gender: r.s.gender || '' })), dels.map(r => ({ op: 'remove', key: r.a.key, name: r.a.name })));
+    if (M.demoMode) demoRosterWrite(app, ops);
+    else if (app === 'praise') {
+      const removed = await writePraiseRoster(ops);
+      for (const o of removed) await store.set('tm/y' + M.year + '/backup/praise_' + o.id, { at: Date.now(), student: JSON.stringify(o) });
+      M.praise = await loadPraise();
+    } else { await writeDiaryRoster(ops); M.diary = await loadDiary(); }
+  }
+  const sid = { diary: 'd.roster', praise: 'p.roster', pf: 'f.roster' }[app];
+  await ensureSeen(); M.seen[sid] = FL.snapshot([sid])[sid] || {};
+  await saveYear({ seen: M.seen }).catch(() => {});
+}
+/** 학년도를 마감한 칭찬밭 · 포트폴리오에 통합앱 명부 전체를 새 명부로 보냄 */
+async function sendNewRoster(app) {
+  const nm = FL.APP_NAME[app], list = M.roster.slice().sort((a, c) => a.no - c.no);
+  if (!list.length) return toast('통합앱 명부가 비어 있습니다.');
+  if (!confirm(nm + '에 새 학년도 명부 ' + list.length + '명을 보냅니다.\n' + list.slice(0, 8).map(s => s.no + '. ' + s.name).join(', ') + (list.length > 8 ? ' …' : '') + '\n\n' + (app === 'praise' ? '칭찬밭을 열면 지난 학년도 학생 기록이 비워지고(마감 때 보관함 · PC 파일로 백업됨) 이 명부로 새로 시작합니다.' : '포트폴리오 학생 명부가 이 명부로 바뀝니다. (지난 작품은 수업 날짜로 학년도가 나뉘어 그대로 남습니다)') + '\n그 뒤로는 통합앱 명부를 고치면 ' + nm + '에도 바로 보냅니다. 진행할까요?')) return;
+  busy(nm + '에 새 명부를 보내는 중...', 50);
+  try {
+    if (app === 'praise') {
+      if (M.demoMode) { M.praise.students = list.map((s, i) => ({ id: Date.now() + i, name: s.name, num: String(s.no), gender: s.gender || '' })); M.praise.link = { state: 'open', appliedAt: Date.now() }; }
+      else M.praise.link = await sendPraiseNewRoster(list, M.praise.link, M.year);
+    } else {
+      if (M.demoMode) M.pf.roster = list.map(s => ({ no: s.no, name: s.name }));
+      else M.pf.roster = await writePfRoster(list, { state: 'open', sentAt: Date.now(), year: String(M.year) });
+      M.pf.rosterMeta = Object.assign({}, M.pf.rosterMeta, { state: 'open' });
+    }
+    M.settings.rosterAuto = Object.assign({}, M.settings.rosterAuto, { [app]: true });
+    await store.set('tm/settings', M.settings);
+    const sid = { praise: 'p.roster', pf: 'f.roster' }[app]; await ensureSeen(); M.seen[sid] = FL.snapshot([sid])[sid] || {}; await saveYear({ seen: M.seen }).catch(() => {});
+    toast(nm + '에 새 명부 ' + list.length + '명을 보냈습니다.' + (app === 'praise' && !M.demoMode ? ' 칭찬밭을 열면(새로고침) 들어갑니다.' : ''), 7000);
+  } catch (e) { console.error(e); toast(nm + ' 새 명부 보내기 실패: ' + (/permission|insufficient/i.test((e.code || '') + e.message) ? '권한이 없습니다(그 앱의 보안 규칙·계정 확인)' : e.message), 8000); }
+  busy(null); render(); setTimeout(() => { const r = $('rflow'); if (r) r.scrollIntoView(); }, 50);
+}
 async function saveSettings() { await store.set('tm/settings', M.settings); toast('설정을 저장했습니다.'); }
 
 /* ---------------- 평어 초안 저장 (학생별 문서) ---------------- */
@@ -219,7 +309,7 @@ function renderSide() {
   </ul>
   <div class="foot">${esc(M.demoMode ? '체험 모드 (가상 자료)' : (user && user.email) || '')}<br>
     <button id="reloadBtn" style="margin-top:6px">자료 새로 읽기</button> ${M.demoMode ? '<button onclick="location.href=location.pathname">체험 끝내기</button>' : '<button id="logoutBtn">로그아웃</button>'}</div>`;
-  $('reloadBtn').onclick = async () => { if (M.demoMode) { demoData(); render(); return; } busy('세 앱의 자료를 다시 읽는 중...', 40); await loadSources(false); await syncRoster(); await ensureSeen(); busy(null); render(); toast('새로 읽었습니다.'); };
+  $('reloadBtn').onclick = async () => { if (M.demoMode) { demoData(); render(); return; } busy('세 앱의 자료를 다시 읽는 중...', 40); await loadSources(false); await syncRoster(); await rosterFlow(); await ensureSeen(); busy(null); render(); toast('새로 읽었습니다.'); };
   $('yrSel').onchange = async () => { const y = Number($('yrSel').value); busy(y + '학년도 기록을 읽는 중...', 50); M.year = y; try { await loadYear(); } catch (e) { toast(e.message, 5000); } busy(null); render(); toast(y + '학년도 기록입니다.' + (y !== (M.homeYear || y) ? ' 원다이어리·칭찬밭·포트폴리오에 그해 자료가 남아 있을 때만 보입니다.' : ''), 5000); };
   if ($('logoutBtn')) $('logoutBtn').onclick = () => logoutAll().then(() => location.reload());
 }
@@ -429,9 +519,10 @@ function vSettings(el) {
     const newYear = Number($('sYear').value) || M.year;
     Object.assign(S, { year: newYear, start: $('sStart').value, end: $('sEnd').value, apiKey: $('sKey').value.trim(), aiMode: $('sMode').value, models: $('sModels').value.trim(), forbidden: $('sForbid').value, tone_haeng: $('tHaeng').value, tone_chang: $('tChang').value, tone_subj: $('tSubj').value, limits: {} });
     if (newYear !== M.year) { S.start = ''; S.end = ''; }
+    if (newYear !== M.homeYear) S.diaryGate = { year: newYear, state: 'open' }; // 새 학년도: 원다이어리 명부를 바로 받기 시작
     el.querySelectorAll('[data-lim]').forEach(i => { S.limits[i.dataset.lim] = Number(i.value) || AI.DEFAULT_LIMITS[i.dataset.lim]; });
     await saveSettings();
-    if (newYear !== M.year || newYear !== M.homeYear) { M.year = newYear; M.homeYear = newYear; await loadYear(); }
+    if (newYear !== M.year || newYear !== M.homeYear) { M.year = newYear; M.homeYear = newYear; await loadYear(); await rosterFlow(); }
     render();
   };
 }
@@ -1938,6 +2029,41 @@ function vFlow(el) {
 
 /* ---------- 학생 명부: 다른 앱 명부와 맞추기 ---------- */
 const RS_APPS = [['diary', '📔'], ['praise', '🌱'], ['pf', '📁']];
+function rosterFlowHtml() {
+  const g = gateState(), diaryOk = !!M.diary;
+  const gTag = g === 'closed' ? '<span class="tag warn">🔒 마감 — 받지 않음</span>' : g === 'open' ? '<span class="tag blue">🟢 열림 — 바뀌면 바로 받음</span>' : '<span class="tag gray">직접 골라 가져오기</span>';
+  const diaryRow = `<div class="row" style="margin:6px 0"><b>📔 원다이어리 → 통합앱</b>${gTag}<span class="sp"></span>
+    ${g !== 'closed' ? '<button class="btn sm" data-gate="closed" title="학년도 마감: 원다이어리 명부를 고쳐도 통합앱이 받지 않습니다">원다이어리 마감 (받기 닫기)</button>' : ''}${g !== 'open' ? '<button class="btn sm pri" data-gate="open" ' + (diaryOk ? '' : 'disabled') + ' title="원다이어리 명부가 바뀌면 통합앱이 바로 받습니다 (추가 · 번호·이름 고침. 빠진 학생은 아래에서 직접)">받기 열기 (실시간)</button>' : ''}</div>`;
+  const appRow = (app, icon) => {
+    const nm = FL.APP_NAME[app], st = appLinkState(app), on = !!(M.settings.rosterAuto || {})[app], ok = app === 'praise' ? !!M.praise : !!M.pf;
+    if (!ok) return `<div class="row" style="margin:6px 0"><b>통합앱 → ${icon} ${nm}</b><span class="tag gray">연결 안 됨</span></div>`;
+    const lab = app === 'praise' ? (M.praise.link || {}).closedLabel : (M.pf.rosterMeta || {}).closedLabel;
+    let tag, btn = '';
+    if (st === 'waiting') { tag = `<span class="tag warn">🔒 「${esc(lab || '')}」 마감됨 — 새 명부 기다림</span>`; btn = `<button class="btn sm pri" data-newroster="${app}" ${isHomeYear() && M.roster.length ? '' : 'disabled'}>새 명부 보내기 (${M.roster.length}명)</button>`; }
+    else if (st === 'incoming') tag = '<span class="tag gold">📨 새 명부 보냄 — 칭찬밭을 열면 들어갑니다</span>';
+    else tag = on ? '<span class="tag blue">🟢 자동 — 통합앱 명부를 고치면 바로 보냄</span>' : '<span class="tag gray">직접 보내기</span>';
+    const auto = st === 'open' ? `<label class="small"><input type="checkbox" data-rsauto="${app}" ${on ? 'checked' : ''} style="width:auto"> 자동으로 보내기</label>` : '';
+    return `<div class="row" style="margin:6px 0"><b>통합앱 → ${icon} ${nm}</b>${tag}<span class="sp"></span>${auto}${btn}</div>`;
+  };
+  return `<div class="card" id="rflow"><h3>명부 흐름 (원다이어리 → 통합앱 → 칭찬밭 · 포트폴리오)</h3>
+    <p class="small muted" style="margin:0 0 6px">명부는 <b>원다이어리</b>에서 쓰고, 통합앱이 받아서 칭찬밭 · 포트폴리오에 나눠 줍니다. 학년도 끝: 칭찬밭 · 포트폴리오에서 <b>[학년도 마감]</b>(자동 백업) · 여기서 <b>원다이어리 마감</b> → 2월: 원다이어리 새 명부 작성 → <a href="#base/settings">연결 · 설정</a>에서 학년도를 새 해로 바꾸기(받기가 저절로 열림) → 여기서 <b>[새 명부 보내기]</b>. 자동으로 보낼 때 학생 <b>지우기</b>는 하지 않습니다(아래에서 직접).</p>
+    ${diaryRow}${appRow('praise', '🌱')}${appRow('pf', '📁')}</div>`;
+}
+function bindRosterFlow(el) {
+  el.querySelectorAll('[data-gate]').forEach(b => b.onclick = async () => {
+    const v = b.dataset.gate;
+    if (v === 'closed' && !confirm('원다이어리 명부 받기를 닫습니다. (' + M.year + '학년도)\n원다이어리에서 명부를 고쳐도 통합앱 명부는 바뀌지 않습니다. 새 학년도로 바꾸면 저절로 열립니다.')) return;
+    M.settings.diaryGate = { year: M.year, state: v }; await store.set('tm/settings', M.settings);
+    if (v === 'open') await rosterFlow();
+    toast(v === 'closed' ? '원다이어리 명부 받기를 닫았습니다.' : '원다이어리 명부 받기를 열었습니다. 바뀌면 바로 받습니다.'); render(); setTimeout(() => { const r = $('rflow'); if (r) r.scrollIntoView(); }, 50);
+  });
+  el.querySelectorAll('[data-newroster]').forEach(b => b.onclick = () => sendNewRoster(b.dataset.newroster));
+  el.querySelectorAll('[data-rsauto]').forEach(c => c.onchange = async () => {
+    M.settings.rosterAuto = Object.assign({}, M.settings.rosterAuto, { [c.dataset.rsauto]: c.checked }); await store.set('tm/settings', M.settings);
+    if (c.checked) await pushAuto();
+    render(); setTimeout(() => { const r = $('rflow'); if (r) r.scrollIntoView(); }, 50);
+  });
+}
 function rosterSyncHtml() {
   const body = RS_APPS.map(([app, icon]) => {
     const rows = FL.rosterDiff(app), nm = FL.APP_NAME[app], two = FL.syncMode(app) === 'two';
@@ -1945,6 +2071,8 @@ function rosterSyncHtml() {
     const head = `<div class="row" style="margin:12px 0 4px"><b>${icon} ${nm}</b>${rows ? '<span class="tag ' + (rows.length ? 'gold' : '') + '">다른 곳 ' + rows.length + '</span>' : ''}<span class="tag ${two ? 'blue' : 'gray'}">${two ? '⇄ 주고받기' : '→ 받기만'}</span>${flowOn(srcId + '>roster') ? '' : '<span class="tag warn" title="자료 연결 지도에서 끊음">명부 연결 끊김</span>'}<span class="sp"></span>
       <label class="small"><input type="checkbox" data-rsmode="${app}" ${two ? 'checked' : ''}> 통합앱 명부를 ${nm}에도 보내기</label></div>`;
     if (!rows) return head + `<div class="small muted">${nm}에 연결되어 있지 않습니다.</div>`;
+    if (app === 'diary' && gateState() === 'closed') return head + `<div class="small muted">🔒 원다이어리 명부 받기를 닫아 두었습니다(학년도 마감). 위 [명부 흐름]에서 열 수 있습니다.</div>`;
+    if (app !== 'diary' && appLinkState(app) !== 'open') return head + `<div class="small muted">🔒 ${nm}이(가) 학년도 마감 중이라 비교하지 않습니다. 위 [명부 흐름]에서 새 명부를 보내세요.</div>`;
     if (!rows.length) return head + `<div class="small muted">통합앱 명부와 같습니다. 👍</div>`;
     const line = r => {
       if (r.type === 'missing') return [`<b>${r.s.no}. ${esc(r.s.name)}</b> — ${nm}에 없음`, '통합앱 명부에서 빼기', nm + '에 추가'];
@@ -1954,10 +2082,11 @@ function rosterSyncHtml() {
     return head + rows.map(r => { const [t, get, send] = line(r); return `<label class="ev"><input type="checkbox" data-rs="${app}" data-row="${esc(r.id)}"><span class="tx">${t}<div class="small muted">가져오기: ${get} · 보내기: ${send}</div></span></label>`; }).join('') +
       `<div class="row" style="margin-top:6px"><button class="btn sm" data-rsall="${app}">모두 선택</button><span class="sp"></span><button class="btn sm" data-rsget="${app}">선택한 줄 통합앱으로 가져오기</button><button class="btn sm pri" data-rssend="${app}" ${two ? '' : 'disabled title="받기만으로 되어 있습니다. 오른쪽 위 체크를 켜면 보낼 수 있습니다."'}>선택한 줄 ${nm}(으)로 보내기</button></div>`;
   }).join('');
-  return `<div class="card" id="rsync"><h3>다른 앱 명부와 맞추기</h3>
+  return rosterFlowHtml() + `<div class="card" id="rsync"><h3>다른 앱 명부와 맞추기</h3>
     <p class="small muted" style="margin:0">통합앱 명부와 각 앱의 명부를 비교합니다. 줄을 고른 뒤 <b>가져오기</b>(그 앱 내용을 통합앱 명부에 반영)나 <b>보내기</b>(통합앱 명부 내용을 그 앱에 반영)를 누르세요. 보내기는 <b>번호·이름·성별</b>만 고치고, 그 앱의 다른 기록은 건드리지 않습니다(지우기는 예외 — 그 학생 기록이 지워집니다).</p>${body}</div>`;
 }
 function bindRosterSync(el) {
+  bindRosterFlow(el);
   const sel = app => { const ids = Array.from(el.querySelectorAll(`[data-rs="${app}"]:checked`)).map(c => c.dataset.row); return (FL.rosterDiff(app) || []).filter(r => ids.includes(r.id)); };
   el.querySelectorAll('[data-rsmode]').forEach(c => c.onchange = async () => {
     M.settings.rosterSync = Object.assign({}, M.settings.rosterSync, { [c.dataset.rsmode]: c.checked ? 'two' : 'one' });
@@ -1977,29 +2106,13 @@ function bindRosterSync(el) {
   });
   el.querySelectorAll('[data-rssend]').forEach(b => b.onclick = async () => {
     const app = b.dataset.rssend, rows = sel(app), nm = FL.APP_NAME[app]; if (!rows.length) return toast('줄을 먼저 골라 주세요.');
+    if (appLinkState(app) !== 'open') return toast(nm + '은(는) 학년도 마감 중입니다. 위 [명부 흐름]의 [새 명부 보내기]를 써 주세요.', 6000);
     const adds = rows.filter(r => r.type === 'missing'), ups = rows.filter(r => r.type === 'diff'), dels = rows.filter(r => r.type === 'extra');
     const warn = dels.length ? '\n\n⚠️ 지우기 ' + dels.length + '명: ' + dels.map(r => r.a.name).join(', ') + '\n' + (app === 'praise' ? '칭찬밭에서 그 학생의 칭찬·미션·역할 기록이 모두 지워집니다. (지우기 전에 통합앱에 백업해 둡니다)' : app === 'diary' ? '원다이어리 학생명부에서 그 학생 줄(주소·연락처 등 다른 칸 포함)이 지워집니다. 관찰일지 등 다른 기록은 남습니다.' : '포트폴리오 제출 화면의 이름 목록에서 빠집니다. 작품은 남습니다.') : '';
     if (!confirm(nm + '에 보냅니다.\n' + [adds.length ? '추가 ' + adds.length + '명: ' + adds.map(r => r.s.no + '. ' + r.s.name).join(', ') : '', ups.length ? '고치기 ' + ups.length + '명: ' + ups.map(r => (r.a.no || '') + '. ' + r.a.name + ' → ' + r.s.no + '. ' + r.s.name).join(', ') : ''].filter(Boolean).join('\n') + warn + '\n\n진행할까요?')) return;
     busy(nm + ' 명부에 보내는 중...', 50);
     try {
-      if (app === 'pf') {
-        let list = (M.pf.roster || []).map(x => ({ no: x.no, name: x.name }));
-        dels.forEach(r => { list = list.filter(x => nameKey(x.name) !== r.a.key); });
-        ups.forEach(r => { const x = list.find(y => nameKey(y.name) === r.a.key); if (x) { x.no = r.s.no; x.name = r.s.name; } });
-        adds.forEach(r => list.push({ no: r.s.no, name: r.s.name }));
-        if (M.demoMode) M.pf.roster = list.filter(x => x.name).sort((a, c) => a.no - c.no); else M.pf.roster = await writePfRoster(list);
-      } else {
-        const ops = adds.map(r => ({ op: 'add', no: r.s.no, name: r.s.name, gender: r.s.gender || '' }))
-          .concat(ups.map(r => ({ op: 'update', key: r.a.key, no: r.s.no, name: r.s.name, gender: r.s.gender || '' })), dels.map(r => ({ op: 'remove', key: r.a.key, name: r.a.name })));
-        if (M.demoMode) demoRosterWrite(app, ops);
-        else if (app === 'praise') {
-          const removed = await writePraiseRoster(ops);
-          for (const o of removed) await store.set('tm/y' + M.year + '/backup/praise_' + o.id, { at: Date.now(), student: JSON.stringify(o) });
-          M.praise = await loadPraise();
-        } else { await writeDiaryRoster(ops); M.diary = await loadDiary(); }
-      }
-      await ensureSeen(); M.seen[{ diary: 'd.roster', praise: 'p.roster', pf: 'f.roster' }[app]] = FL.snapshot([{ diary: 'd.roster', praise: 'p.roster', pf: 'f.roster' }[app]])[{ diary: 'd.roster', praise: 'p.roster', pf: 'f.roster' }[app]] || {};
-      await saveYear({ seen: M.seen }).catch(() => {});
+      await sendRosterRows(app, rows);
       toast(nm + ' 명부에 ' + rows.length + '줄을 보냈습니다.' + (M.demoMode ? ' (체험 모드: 이 화면에서만 바뀜)' : ''), 5000);
     } catch (e) { console.error(e); toast(nm + ' 명부 보내기 실패: ' + (/permission|insufficient/i.test((e.code || '') + e.message) ? '권한이 없습니다(그 앱의 보안 규칙·계정 확인)' : e.message), 8000); }
     busy(null); render(); setTimeout(() => { const r = $('rsync'); if (r) r.scrollIntoView(); }, 50);

@@ -98,7 +98,9 @@ function rosterFromPraise() {
 }
 /** 진짜 명부: 원다이어리 학생명부 + 칭찬밭 학생 (이름이 같으면 한 명). 포트폴리오 이름으로는 만들지 않음(학생이 직접 써서 제각각이라) */
 export function sourceRoster() {
-  const d = rosterFromDiary().map(s => Object.assign(s, { name: splitNo(s.name).name })), p = rosterFromPraise();
+  // 칭찬밭이 학년도 마감(새 명부 기다림) 중이면 지난 학년도 학생이 남아 있으므로 명부 재료로 쓰지 않음
+  const praiseClosed = M.praise && M.praise.link && ['waiting', 'incoming'].includes(M.praise.link.state);
+  const d = rosterFromDiary().map(s => Object.assign(s, { name: splitNo(s.name).name })), p = praiseClosed ? [] : rosterFromPraise();
   let list = d.length > 45 && p.length ? p : d.slice();
   p.forEach(x => { if (!list.some(y => nameKey(y.name) === nameKey(x.name))) list.push(x); });
   const seen = new Set();
