@@ -42,7 +42,7 @@ export const SRC = [
   { id: 'p.angel', app: 'praise', menu: '칭찬 (천사 카드)', data: '칭찬 날짜·까닭', to: ['record', 'haeng', 'album'] },
   { id: 'p.roles', app: 'praise', menu: '1인 1역', data: '맡은 역할·수행 확인', to: ['record', 'haeng', 'chang', 'album'] },
   { id: 'p.missions', app: 'praise', menu: '미션 · 발표 · 아침 미션', data: '횟수·누적 기록', to: ['record', 'haeng', 'chang', 'album'] },
-  { id: 'p.red', app: 'praise', menu: '레드 카드', data: '지도 기록 (평어 근거에서는 기본 꺼짐)', to: ['record', 'haeng'] },
+  { id: 'p.red', app: 'praise', menu: '레드 카드', data: '지도 기록 (평어에는 줄어든 항목만 · 늘어난 항목은 상담용)', to: ['record', 'haeng'] },
   { id: 'f.roster', app: 'pf', menu: '설정 › 학생 명부', data: '학생 제출 화면의 이름 목록', to: ['roster'], sync: 'pf' },
   { id: 'f.names', app: 'pf', menu: '학생 제출', data: '학생이 직접 쓴 이름', to: ['roster'] },
   { id: 'f.classes', app: 'pf', menu: '수업 만들기', data: '수업 제목·과목·날짜', to: ['subj'] },

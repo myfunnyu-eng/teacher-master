@@ -3,7 +3,7 @@
  * ===================================================================== */
 import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store, writePfRoster, writePraiseRoster, writeDiaryRoster, applyRosterOps, sendPraiseNewRoster } from './data.js';
 import * as FL from './flow.js';
-import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder, parseGradeSheets, xlCovered, splitCounsel, noticeFor, flowOn, splitNo } from './model.js';
+import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, redStats, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder, parseGradeSheets, xlCovered, splitCounsel, noticeFor, flowOn, splitNo } from './model.js';
 import * as AI from './ai.js';
 import * as DY from './daily.js';
 import { buildPrompts } from './prompts.js';
@@ -642,7 +642,7 @@ function vPraise(el) {
   if (!M.praise) return;
   const rows = M.roster.map(s => { const E = collect(s); return { s, p: E.p }; });
   el.insertAdjacentHTML('beforeend', `<div class="card"><table class="t"><thead><tr><th>번호</th><th>이름</th><th>칭찬</th><th>발표</th><th>역할</th><th>미션</th><th>지도 기록</th></tr></thead><tbody>
-  ${rows.map(({ s, p }) => p ? `<tr><td>${s.no}</td><td>${esc(s.name)}</td><td>${p.angel.length}</td><td>${p.speech}</td><td class="small">${esc(p.roles.map(r => r.text.split(' (')[0]).join(', '))}</td><td class="small">${esc(p.missions.map(m => m.text.split(' (')[0]).join(', '))}</td><td>${p.red.length || ''}</td></tr>` : `<tr><td>${s.no}</td><td>${esc(s.name)}</td><td colspan="5" class="muted small">칭찬밭에서 찾지 못함 (명부의 다른 이름 확인)</td></tr>`).join('')}</tbody></table></div>`);
+  ${rows.map(({ s, p }) => p ? `<tr><td>${s.no}</td><td>${esc(s.name)}</td><td>${p.angel.length}</td><td>${p.speech}</td><td class="small">${esc(p.roles.map(r => r.text.split(' (')[0]).join(', '))}</td><td class="small">${esc(p.missions.map(m => m.text.split(' (')[0]).join(', '))}</td><td>${p.red.length || ''}</td></tr>` : `<tr><td>${s.no}</td><td>${esc(s.name)}</td><td colspan="5" class="muted small">칭찬밭에서 찾지 못함 (명부의 다른 이름 확인)</td></tr>`).join('')}</tbody></table></div>` + redClassHtml());
 }
 function vPortfolio(el) {
   roomHead(el, 'pf', '📁 포트폴리오', '수업 결과물·교사 평가 → 교과 평어, 학생별 1년 기록, 학부모용 PDF에 쓰입니다.', CFG.apps.portfolio);
@@ -952,10 +952,35 @@ function yRecord(el) {
       <div class="stat"><b>${E.obs.length}</b><span>관찰 기록</span></div><div class="stat"><b>${p ? p.angel.length : '-'}</b><span>칭찬</span></div>
       <div class="stat"><b>${E.works.length}</b><span>작품</span></div><div class="stat"><b>${E.att.filter(a => /결석/.test(a.status)).reduce((n, a) => n + a.days, 0)}일</b><span>결석</span></div></div>
       ${p ? `<div class="card" style="margin-top:14px"><h3>칭찬밭 누적</h3><div class="row small">${p.roles.map(r => '<span class="tag">' + esc(r.text) + '</span>').join('')} ${p.missions.map(m => '<span class="tag gold">' + esc(m.text) + '</span>').join('')} <span class="tag gray">발표 ${p.speech}회</span></div></div>` : ''}
+      ${redCardHtml(E.redStat)}
       ${E.aiOld && (E.aiOld.ops.length || E.aiOld.text) ? `<div class="card"><h3>원다이어리 AI평어 메뉴의 교사 의견</h3>${E.aiOld.ops.map(o => '<div class="small"><b>' + esc(o.label) + '</b> ' + esc(o.text) + '</div>').join('')}${E.aiOld.text ? '<div class="note green small" style="margin-top:8px">기존 평어: ' + esc(E.aiOld.text) + '</div>' : ''}</div>` : ''}
       <div class="card"><h3>1년 타임라인</h3><div class="tl">${Object.keys(months).map(m => `<div class="m">${esc(m)}</div>` + months[m].map(i => `<div class="it"><span class="tag ${i.c}">${i.k}</span> <span class="muted small">${esc((i.d || '').slice(5))}</span> ${esc(i.t)}${i.w && i.w.photos.length ? '<div class="photos">' + i.w.photos.slice(0, 4).map(r => '<img data-ph="' + esc(r) + '" alt="">').join('') + '</div>' : ''}</div>`).join('')).join('') || '<div class="empty">올해 기록이 없습니다.</div>'}</div></div>`;
     loadPhotos(box);
   });
+}
+/* 레드카드 항목별 앞뒤 비교 (상담 자료) */
+const RED_TREND = { down: ['', '▼ 줄어듦'], up: ['warn', '▲ 늘어남'], same: ['gray', '비슷함'], few: ['gray', '횟수가 적음'], '': ['gray', '-'] };
+const redTag = t => '<span style="white-space:nowrap" class="tag ' + RED_TREND[t][0] + '">' + RED_TREND[t][1] + '</span>';
+function redCardHtml(R) {
+  if (!R || !R.total) return '';
+  const cell = (n, r) => n + '번' + (n ? ' <span class="muted small">한 달 ' + r.toFixed(1) + '</span>' : '');
+  const up = R.rows.filter(r => r.trend === 'up'), down = R.rows.filter(r => r.trend === 'down');
+  return `<div class="card" id="redCard"><div class="row"><h3 style="margin:0">🚨 레드카드 변화 <span class="muted small">상담 자료</span></h3><span class="sp"></span><span class="tag gray">모두 ${R.total}번</span></div>
+    ${R.ok ? '<p class="small" style="margin:6px 0">' + (down.length ? '<b>줄어든 항목</b> ' + down.map(r => esc(r.reason)).join(', ') : '') + (down.length && up.length ? ' · ' : '') + (up.length ? '<b>늘어난 항목</b> ' + up.map(r => esc(r.reason)).join(', ') : '') + (down.length || up.length ? '' : '앞뒤 시기에 뚜렷한 차이가 없습니다.') + '</p>' : '<p class="small muted" style="margin:6px 0">' + esc(R.why) + '</p>'}
+    <table class="t"><thead><tr><th>항목</th>${R.la ? '<th>앞 시기 ' + R.la + '</th><th>뒤 시기 ' + R.lb + '</th><th>변화</th>' : '<th>횟수</th>'}<th>달별</th></tr></thead><tbody>
+    ${R.rows.concat(R.rows.length > 1 ? [R.all] : []).map(r => `<tr><td>${r === R.all ? '<b>모두</b>' : esc(r.reason)}</td>${R.la ? '<td>' + cell(r.a, r.ra) + '</td><td>' + cell(r.b, r.rb) + '</td><td>' + redTag(r.trend) + '</td>' : '<td>' + r.n + '번</td>'}<td class="small muted">${r.months}</td></tr>`).join('')}</tbody></table>
+    <p class="small muted" style="margin:6px 0 0">두 시기의 길이가 달라, "한 달"은 칭찬밭을 쓴 날 20일에 몇 번꼴인지로 계산했습니다(결석한 날 제외). 줄어든 항목만 행동발달 평어의 근거로 가고, 늘어난 항목은 상담용으로만 보여 주고 평어에는 쓰지 않습니다.</p></div>`;
+}
+/* 반 전체 레드카드 변화: 칭찬밭 화면 */
+function redClassHtml() {
+  const L = M.roster.map(s => ({ s, R: redStats(s) })).filter(x => x.R && x.R.total); if (!L.length) return '';
+  const by = {}; L.forEach(({ s, R }) => R.rows.forEach(r => { const o = by[r.reason] = by[r.reason] || { a: 0, b: 0, n: 0, down: [], up: [] }; o.a += r.a; o.b += r.b; o.n += r.n; if (o[r.trend]) o[r.trend].push(s); }));
+  const who = l => l.map(s => `<a href="#year/record/${s.id}">${esc(s.name)}</a>`).join(', ') || '<span class="muted">-</span>';
+  const why = L.every(x => !x.R.ok) ? L[0].R.why : '';
+  return `<div class="card" id="redClass" style="margin-top:14px"><h3>🚨 레드카드 항목별 변화 <span class="muted small">상담 자료</span></h3>
+    <p class="small muted" style="margin:0 0 8px">${why ? esc(why) : '앞 시기는 1학기(3~8월), 뒤 시기는 2학기(9월~)입니다. 기록이 한쪽에 몰려 있으면 날짜 가운데에서 나눕니다. 이름을 누르면 그 학생의 자세한 변화가 나옵니다.'}</p>
+    <table class="t"><thead><tr><th>항목</th><th>앞 시기</th><th>뒤 시기</th><th>줄어든 학생</th><th>늘어난 학생</th></tr></thead><tbody>
+    ${Object.keys(by).sort((x, y) => by[y].n - by[x].n).map(k => `<tr><td>${esc(k)}</td><td>${by[k].a + by[k].b ? by[k].a + '번' : '-'}</td><td>${by[k].a + by[k].b ? by[k].b + '번' : by[k].n + '번(모두)'}</td><td>${who(by[k].down)}</td><td>${who(by[k].up)}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function loadPhotos(box) { box.querySelectorAll('img[data-ph]').forEach(async img => { img.src = await photoSrc(img.dataset.ph); }); }
 

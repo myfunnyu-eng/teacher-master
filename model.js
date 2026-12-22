@@ -284,6 +284,40 @@ export function splitDates(dates, min) {
   if (a.length < min || b.length < min) return null;
   return { a, b, cut: b[0], la: monthSpan(a), lb: monthSpan(b) };
 }
+/* 레드카드 항목별 앞뒤 비교. 두 시기의 길이가 다르므로 '수업일 20일(한 달)에 몇 번'으로 바꿔 견줌 */
+const RED_MIN_DAYS = 15;
+const redList = s => (s.redCardReasons || []).filter(r => r && ymd(r.date) && inYear(r.date)).map(r => ({ date: ymd(r.date), reason: str(r.reason || r.text).replace(/\s+/g, ' ').trim() || '(항목 없음)' }));
+let redCache = null;
+function redBase() {
+  if (redCache && redCache.src === M.praise && redCache.year === M.year) return redCache;
+  const days = new Set(), reds = new Set(), put = (set, l) => (l || []).forEach(r => { const d = r && ymd(r.date); if (d && inYear(d)) set.add(d); });
+  // 칭찬밭에 무엇이든 기록된 날 = 칭찬밭을 쓴 날
+  M.praise.students.forEach(s => { put(days, s.missionHistory); put(days, s.angelReasons); put(days, s.redCardReasons); put(reds, s.redCardReasons); });
+  return (redCache = { src: M.praise, year: M.year, days: Array.from(days).sort(), reds: Array.from(reds).sort() });
+}
+/** { ok, why, la, lb, da, db, a, b, rows:[{ reason, a, b, ra, rb, trend, months }] } — trend: down 줄어듦 / up 늘어남 / same 비슷함 / few 횟수가 적음 / '' 아직 견줄 수 없음 */
+export function redStats(st) {
+  const p = M.praise ? praiseOf(st) : null; if (!p) return null;
+  const T = transferOf(st), att = attendanceOf(st).filter(a => /결석/.test(a.status)), B = redBase();
+  const here = d => !(T && d < T.date) && !att.some(a => d >= a.date && d <= a.end);
+  const list = redList(p), S = splitDates(B.days.filter(here), RED_MIN_DAYS), R = { ok: false, why: '', total: list.length, rows: [] };
+  if (!S) R.why = '칭찬밭을 쓴 날이 앞뒤 각각 ' + RED_MIN_DAYS + '일이 되면 늘고 줄어든 것을 알려 줍니다.';
+  else if (!B.reds.some(d => d < S.cut) || !B.reds.some(d => d >= S.cut)) R.why = '반 전체에서 레드카드를 쓴 기록이 한쪽 시기에만 있어, 늘거나 줄었다고 볼 수 없습니다.';
+  else R.ok = true;
+  if (S) Object.assign(R, { la: S.la, lb: S.lb, da: S.a.length, db: S.b.length });
+  const by = {}; list.forEach(r => (by[r.reason] = by[r.reason] || []).push(r.date));
+  const row = (reason, ds) => {
+    const months = {}; ds.slice().sort().forEach(d => { const m = Number(d.slice(5, 7)) + '월'; months[m] = (months[m] || 0) + 1; });
+    const a = S ? ds.filter(d => d < S.cut).length : 0, b = S ? ds.length - a : 0;
+    const ra = S ? a / S.a.length * 20 : 0, rb = S ? b / S.b.length * 20 : 0;
+    const trend = !R.ok ? '' : a >= 2 && a - b >= 2 && rb <= ra * 0.6 ? 'down' : b >= 2 && b - a >= 2 && ra <= rb * 0.6 ? 'up' : ds.length < 3 ? 'few' : 'same';
+    return { reason, n: ds.length, a, b, ra, rb, trend, months: Object.keys(months).map(m => m + ' ' + months[m]).join(' · ') };
+  };
+  R.rows = Object.keys(by).map(k => row(k, by[k])).sort((x, y) => y.n - x.n);
+  R.all = row('모두', list.map(r => r.date));
+  return R;
+}
+
 const GROW_LABEL = { '아침활동': '아침 활동을 해낸 날', '1인 1역': '1인 1역을 해낸 날', '숙제': '과제를 해 온 날', '발표 칭찬': '발표로 칭찬받은 날', '잔반 ZERO': '급식을 남기지 않은 날' };
 /** 앞뒤 시기를 비교해 나아진 점과 한결같이 잘한 점만 돌려줌. 줄어든 것은 근거로 쓰지 않음 */
 function growthOf(st, E, on) {
@@ -303,6 +337,10 @@ function growthOf(st, E, on) {
     if (rb - ra >= 0.15 && (rb - ra) * S.b.length >= 2 && nb >= 3) out.push({ id, text: line + ' · 늘어남' });
     else if (ra >= 0.9 && rb >= 0.9) out.push({ id, text: line + ' · 한결같음' });
   });
+  // 레드카드는 줄어든 항목만 평어 근거로. 늘어난 항목은 학생 기록(상담용) 화면에만 나옴
+  const RS = on('p.red') ? redStats(st) : null;
+  if (RS && RS.ok) RS.rows.filter(r => r.trend === 'down').forEach(r => out.push({ id: 'g:red:' + r.reason.replace(/[()\s]/g, ''), red: true, sensitive: COUNSEL_SENSITIVE.test(r.reason),
+    text: '선생님이 "' + r.reason + '" 때문에 지도한 횟수: ' + RS.la + ' ' + r.a + '번 → ' + RS.lb + ' ' + r.b + '번 · 스스로 나아짐' }));
   const W = E.works.filter(w => ymd(w.date)), S = splitDates(W.map(w => w.date), 2);
   if (S) {
     const avg = (ws, f) => ws.reduce((n, w) => n + f(w), 0) / ws.length;
@@ -362,6 +400,7 @@ export function collect(st, ctx) {
   if (M.pf && on('f.works')) E.works = M.pf.works.filter(w => m(w.name) && inYear(w.date || (w.createdAt && new Date(w.createdAt).toISOString()))).sort((a, b) => str(a.date).localeCompare(str(b.date)));
   if (!on('f.evals')) E.works = E.works.map(w => Object.assign({}, w, { eval: '' }));
   E.grow = ctx === 'haeng' ? growthOf(st, E, on) : [];
+  E.redStat = ctx === 'record' && on('p.red') ? redStats(st) : null;
   return E;
 }
 
@@ -396,7 +435,7 @@ export function counselItems(c) {
 /** 행동발달 평어 근거 목록 (id, 종류, 날짜, 내용, 기본 포함 여부) */
 export function evidenceList(E) {
   const L = [];
-  (E.grow || []).forEach(g => L.push({ id: g.id, kind: '앞뒤 비교', text: g.text, on: true, w: 2 }));
+  (E.grow || []).forEach(g => L.push({ id: g.id, kind: '앞뒤 비교', text: g.text, on: !g.sensitive, w: 2, sensitive: !!g.sensitive }));
   if (E.aiOld) E.aiOld.ops.forEach(o => L.push({ id: o.id, kind: '교사 의견', text: o.label + ': ' + o.text, on: true, w: 3 }));
   if (E.aiOld && E.aiOld.text) L.push({ id: 'aiold', kind: '원다이어리 평어 초안', text: E.aiOld.text, on: true, w: 3 });
   E.obs.forEach(o => L.push({ id: o.id, kind: o.group ? '관찰(모둠)' : '관찰일지', date: o.date, text: o.text, on: true, w: 2 }));
@@ -473,6 +512,11 @@ export function demoData() {
       morningDailyCheck: { [d(4, 1)]: true, [d(4, 2)]: true, [d(4, 3)]: i % 2 === 0 }
     }))
   };
+  // 레드카드: 3번은 '수업 중 장난'이 줄고 '준비물 안 챙김'이 늘고, 5번은 '복도에서 뛰기'가 줄고, 4번은 비슷함
+  const red = (i, reason, ds) => ds.forEach((x, k) => M.praise.students[i].redCardReasons.push({ id: 'rd' + i + reason + k, date: d(x[0], x[1]), reason, note: '' }));
+  red(2, '수업 중 장난', [[4, 8], [4, 22], [5, 22], [6, 8], [10, 8]]); red(2, '준비물 안 챙김', [[5, 8], [9, 15], [10, 15], [10, 22], [11, 8]]);
+  red(4, '복도에서 뛰기', [[4, 15], [5, 15], [6, 15], [6, 22]]); red(3, '복도에서 뛰기', [[4, 15], [6, 8], [9, 22], [11, 15]]);
+  for (let m = 4; m <= 11; m++) if (m !== 7 && m !== 8) for (let dd = 1; dd <= 28; dd += 3) M.praise.students[7].missionHistory.push({ date: d(m, dd), category: '발표 칭찬', title: '발표' });
   // 날짜가 남는 미션 이력: 1번은 2학기에 늘고, 2번은 한결같고, 3번은 줄고, 나머지는 비슷함
   M.praise.students.forEach((s, i) => [4, 5, 6, 9, 10, 11].forEach((m, mi) => [8, 15, 22].forEach((dd, k) => {
     const late = mi >= 3, yes = i === 0 ? (late || k === 0) : i === 1 ? true : i === 2 ? (!late || k === 0) : (mi + k + i) % 2 === 0;
