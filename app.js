@@ -338,7 +338,7 @@ function vHome(el) {
   </div>
   <div class="card" style="margin-top:14px"><h3>세 앱 연결 상태</h3>
     ${src('diary', '📔 원다이어리', M.diary ? '관찰일지 ' + Math.max(0, (M.diary.sheets['관찰일지_DB'] || []).length - 1) + '건 · 올해 학교행사 ' + ev + '건' : '')}
-    ${src('praise', '🌱 칭찬밭', M.praise ? '학생 ' + M.praise.students.length + '명' : '')}
+    ${src('praise', '🌱 칭찬밭', M.praise ? '학생 ' + M.praise.students.length + '명' + (M.praise.ver2 ? ' · ver2' : '') : '')}
     ${src('pf', '📁 포트폴리오', M.pf ? '수업 ' + M.pf.classes.length + '개 · 작품 ' + M.pf.works.length + '개' : '')}
     <p class="small muted" style="margin:8px 0 0">통합앱은 세 앱의 자료를 <b>읽기만</b> 합니다. 원래 앱의 자료는 바뀌지 않습니다. 통합앱에서 만든 평어는 따로 저장됩니다.</p>
   </div>

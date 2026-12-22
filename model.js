@@ -337,7 +337,9 @@ function growthOf(st, E, on) {
   const out = [], T = transferOf(st), pc = r => Math.round(r * 100) + '%';
   const here = d => !(T && d < T.date) && !attendanceOf(st).some(a => /결석/.test(a.status) && d >= a.date && d <= a.end);
   const p = M.praise ? praiseOf(st) : null;
-  if (p) Object.keys(GROW_LABEL).forEach(cat => {
+  // ver2에서 새로 만든 미션은 data.js가 구분을 '미션 「이름」'으로 바꿔 둠
+  const own = p ? Array.from(new Set((p.missionHistory || []).map(h => h && h.category).filter(c => /^미션 「/.test(c || '')))) : [], label = c => GROW_LABEL[c] || c.slice(3) + ' 미션을 해낸 날';
+  if (p) Object.keys(GROW_LABEL).concat(own).forEach(cat => {
     if (!on(cat === '1인 1역' ? 'p.roles' : 'p.missions')) return;
     const daysOf = s => (s.missionHistory || []).filter(h => h && h.category === cat && ymd(h.date) && inYear(h.date)).map(h => ymd(h.date));
     // 반에서 한 명이라도 기록된 날 = 그 활동을 확인한 날. 결석한 날과 전입 앞은 뺌
@@ -345,7 +347,7 @@ function growthOf(st, E, on) {
     if (!S) return;
     const mine = new Set(daysOf(p)), hit = ds => ds.filter(d => mine.has(d)).length;
     const na = hit(S.a), nb = hit(S.b), ra = na / S.a.length, rb = nb / S.b.length;
-    const line = '칭찬밭 ' + GROW_LABEL[cat] + ': ' + S.la + ' ' + S.a.length + '일 중 ' + na + '일(' + pc(ra) + ') → ' + S.lb + ' ' + S.b.length + '일 중 ' + nb + '일(' + pc(rb) + ')';
+    const line = '칭찬밭 ' + label(cat) + ': ' + S.la + ' ' + S.a.length + '일 중 ' + na + '일(' + pc(ra) + ') → ' + S.lb + ' ' + S.b.length + '일 중 ' + nb + '일(' + pc(rb) + ')';
     const id = 'g:' + cat.replace(/\s/g, '');
     if (rb - ra >= 0.15 && (rb - ra) * S.b.length >= 2 && nb >= 3) out.push({ id, text: line + ' · 늘어남' });
     else if (ra >= 0.9 && rb >= 0.9) out.push({ id, text: line + ' · 한결같음' });

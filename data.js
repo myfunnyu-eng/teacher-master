@@ -5,7 +5,7 @@
  * ===================================================================== */
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithCredential, signOut } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
-import { getFirestore, doc, getDoc, getDocs, setDoc, collection, collectionGroup, deleteDoc, runTransaction } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
+import { getFirestore, doc, getDoc, getDocFromServer, getDocs, setDoc, collection, collectionGroup, deleteDoc, runTransaction } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 
 const CFG = window.TM_CONFIG;
 const TOKEN_KEY = 'tm_gtoken';
@@ -80,9 +80,18 @@ export async function loadDiary() {
 }
 
 /* ---------------- 칭찬밭 읽기 ---------------- */
+/* 칭찬밭은 v1(classroom/main)과 ver2(classroom/v2)가 저장 공간이 따로. classroom/active 의 표시를 보고 정식인 쪽 하나만 읽고 씀.
+ * 표시를 확인하지 못하면 짐작하지 않고 오류를 냄 (다른 쪽 기록과 섞이지 않도록) */
+let praiseRoot = null;
+async function activeRoot(db) { const s = await getDocFromServer(doc(db, 'classroom', 'active')); return s.exists() && s.data().use === 'v2' ? 'v2' : 'main'; }
+async function samePraise(db) { if (await activeRoot(db) !== praiseRoot) throw new Error('그 사이 칭찬밭이 교체되었습니다. 통합앱을 새로고침한 뒤 다시 눌러 주세요.'); return praiseRoot; }
+const linkName = root => (root === 'v2' ? 'rosterLink-v2' : 'rosterLink');
+/** ver2에서 새로 만든 미션 기록은 구분이 모두 '미션'이라, 미션 이름을 붙여 따로 세게 함 */
+export const missionCategory = (config, mid, title) => '미션 「' + ((((config || {}).missions || []).find(m => m.id === mid) || {}).name || title || '이름 없음') + '」';
 export async function loadPraise() {
   const { db } = FB.praise;
-  const snap = await getDocs(collection(db, 'classroom', 'main', 'records'));
+  const root = await activeRoot(db);
+  const snap = await getDocs(collection(db, 'classroom', root, 'records'));
   const groups = new Map();
   snap.docs.forEach(d => { const v = d.data(); if (!groups.has(v.key)) groups.set(v.key, []); groups.get(v.key).push(v); });
   const students = []; let config = null;
@@ -93,8 +102,10 @@ export async function loadPraise() {
     else if (key.indexOf('student.') === 0 && obj && obj.id) students.push(Object.assign(obj, { _order: parts[0].order }));
   });
   students.sort((a, b) => a._order - b._order);
-  let link = null; try { const ls = await getDoc(doc(db, 'classroom', 'rosterLink')); link = ls.exists() ? ls.data() : null; } catch (e) {}
-  return { students, config: config || {}, link };
+  students.forEach(s => (s.missionHistory || []).forEach(h => { if (h && h.category === '미션' && h.mid) h.category = missionCategory(config, h.mid, h.title); }));
+  praiseRoot = root;
+  let link = null; try { const ls = await getDoc(doc(db, 'classroom', linkName(root))); link = ls.exists() ? ls.data() : null; } catch (e) {}
+  return { students, config: config || {}, link, ver2: root === 'v2' };
 }
 
 /* ---------------- 포트폴리오 읽기 ---------------- */
@@ -173,16 +184,17 @@ export async function writePfRoster(list, extra) {
 export async function sendPraiseNewRoster(students, link, year) {
   const list = students.map(s => ({ no: Number(s.no) || 0, name: String(s.name || '').trim(), gender: s.gender || '' })).filter(s => s.name).sort((a, b) => a.no - b.no);
   const out = Object.assign({}, link || {}, { state: 'incoming', students: list, sentAt: Date.now(), year: String(year || '') });
-  await setDoc(doc(FB.praise.db, 'classroom', 'rosterLink'), out);
+  await setDoc(doc(FB.praise.db, 'classroom', linkName(await samePraise(FB.praise.db))), out);
   return out;
 }
 
-/** 칭찬밭: 학생 기록(classroom/main/records/student.*)의 이름·번호만 고치거나, 새 학생을 넣거나, 학생 기록을 지움.
+/** 칭찬밭: 학생 기록(classroom/<main 또는 v2>/records/student.*)의 이름·번호만 고치거나, 새 학생을 넣거나, 학생 기록을 지움.
  *  지우는 학생의 기록 전체를 돌려줌(통합앱에 백업용) */
 export async function writePraiseRoster(ops) {
   const { db } = FB.praise;
-  const recRef = (key, k) => doc(db, 'classroom', 'main', 'records', key + '.' + k);
-  const snap = await getDocs(collection(db, 'classroom', 'main', 'records'));
+  const root = await samePraise(db);
+  const recRef = (key, k) => doc(db, 'classroom', root, 'records', key + '.' + k);
+  const snap = await getDocs(collection(db, 'classroom', root, 'records'));
   const groups = new Map();
   snap.docs.forEach(d => { const v = d.data(); if (!groups.has(v.key)) groups.set(v.key, []); groups.get(v.key).push(v); });
   const byId = new Map(); let maxOrder = 0, sample = null;
