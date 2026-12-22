@@ -272,6 +272,49 @@ function countTrue(map) {
   return { n, t };
 }
 
+/* ---------------- 앞뒤 시기 비교 (행동발달 평어의 "긍정적 변화" 근거) ---------------- */
+const isFirstSem = d => { const m = Number(ymd(d).slice(5, 7)); return m >= 3 && m <= 8; };
+const monthSpan = ds => { const a = Number(ds[0].slice(5, 7)), b = Number(ds[ds.length - 1].slice(5, 7)); return a === b ? a + '월' : a + '~' + b + '월'; };
+/** 날짜들을 앞 시기·뒤 시기로 나눔. 1·2학기로 나누되, 한쪽이 min개보다 적으면(전입, 늦게 시작한 기록) 날짜 가운데에서 나눔. 못 나누면 null */
+export function splitDates(dates, min) {
+  min = min || 1;
+  const ds = Array.from(new Set(dates.map(ymd).filter(Boolean))).sort();
+  let a = ds.filter(isFirstSem), b = ds.filter(d => !isFirstSem(d));
+  if (a.length < min || b.length < min) { const h = Math.floor(ds.length / 2); a = ds.slice(0, h); b = ds.slice(h); }
+  if (a.length < min || b.length < min) return null;
+  return { a, b, cut: b[0], la: monthSpan(a), lb: monthSpan(b) };
+}
+const GROW_LABEL = { '아침활동': '아침 활동을 해낸 날', '1인 1역': '1인 1역을 해낸 날', '숙제': '과제를 해 온 날', '발표 칭찬': '발표로 칭찬받은 날', '잔반 ZERO': '급식을 남기지 않은 날' };
+/** 앞뒤 시기를 비교해 나아진 점과 한결같이 잘한 점만 돌려줌. 줄어든 것은 근거로 쓰지 않음 */
+function growthOf(st, E, on) {
+  const out = [], T = transferOf(st), pc = r => Math.round(r * 100) + '%';
+  const here = d => !(T && d < T.date) && !attendanceOf(st).some(a => /결석/.test(a.status) && d >= a.date && d <= a.end);
+  const p = M.praise ? praiseOf(st) : null;
+  if (p) Object.keys(GROW_LABEL).forEach(cat => {
+    if (!on(cat === '1인 1역' ? 'p.roles' : 'p.missions')) return;
+    const daysOf = s => (s.missionHistory || []).filter(h => h && h.category === cat && ymd(h.date) && inYear(h.date)).map(h => ymd(h.date));
+    // 반에서 한 명이라도 기록된 날 = 그 활동을 확인한 날. 결석한 날과 전입 앞은 뺌
+    const cls = Array.from(new Set([].concat(...M.praise.students.map(daysOf)))).filter(here), S = splitDates(cls, 5);
+    if (!S) return;
+    const mine = new Set(daysOf(p)), hit = ds => ds.filter(d => mine.has(d)).length;
+    const na = hit(S.a), nb = hit(S.b), ra = na / S.a.length, rb = nb / S.b.length;
+    const line = '칭찬밭 ' + GROW_LABEL[cat] + ': ' + S.la + ' ' + S.a.length + '일 중 ' + na + '일(' + pc(ra) + ') → ' + S.lb + ' ' + S.b.length + '일 중 ' + nb + '일(' + pc(rb) + ')';
+    const id = 'g:' + cat.replace(/\s/g, '');
+    if (rb - ra >= 0.15 && (rb - ra) * S.b.length >= 2 && nb >= 3) out.push({ id, text: line + ' · 늘어남' });
+    else if (ra >= 0.9 && rb >= 0.9) out.push({ id, text: line + ' · 한결같음' });
+  });
+  const W = E.works.filter(w => ymd(w.date)), S = splitDates(W.map(w => w.date), 2);
+  if (S) {
+    const avg = (ws, f) => ws.reduce((n, w) => n + f(w), 0) / ws.length;
+    const A = W.filter(w => ymd(w.date) < S.cut), B = W.filter(w => ymd(w.date) >= S.cut);
+    const ca = avg(A, w => str(w.comment).trim().length), cb = avg(B, w => str(w.comment).trim().length);
+    if (cb >= 20 && cb >= ca * 1.4) out.push({ id: 'g:comment', text: '포트폴리오에 스스로 쓴 소감 길이: ' + S.la + ' 평균 ' + Math.round(ca) + '자 → ' + S.lb + ' 평균 ' + Math.round(cb) + '자 · 자세해짐' });
+    const fa = avg(A, w => w.compliments.length), fb = avg(B, w => w.compliments.length);
+    if (fb - fa >= 1) out.push({ id: 'g:friends', text: '포트폴리오에서 친구들에게 받은 칭찬: ' + S.la + ' 작품마다 ' + fa.toFixed(1) + '개 → ' + S.lb + ' ' + fb.toFixed(1) + '개 · 늘어남' });
+  }
+  return out;
+}
+
 /* ---------------- 학생 1명의 1년 자료 ---------------- */
 export function collect(st, ctx) {
   const m = matcher(st), on = k => fo(k, ctx);
@@ -318,6 +361,7 @@ export function collect(st, ctx) {
   E.counsel = !on('t.counsel') ? [] : counselItems(((M.drafts || {})[st.id] || {}).counsel);
   if (M.pf && on('f.works')) E.works = M.pf.works.filter(w => m(w.name) && inYear(w.date || (w.createdAt && new Date(w.createdAt).toISOString()))).sort((a, b) => str(a.date).localeCompare(str(b.date)));
   if (!on('f.evals')) E.works = E.works.map(w => Object.assign({}, w, { eval: '' }));
+  E.grow = ctx === 'haeng' ? growthOf(st, E, on) : [];
   return E;
 }
 
@@ -352,6 +396,7 @@ export function counselItems(c) {
 /** 행동발달 평어 근거 목록 (id, 종류, 날짜, 내용, 기본 포함 여부) */
 export function evidenceList(E) {
   const L = [];
+  (E.grow || []).forEach(g => L.push({ id: g.id, kind: '앞뒤 비교', text: g.text, on: true, w: 2 }));
   if (E.aiOld) E.aiOld.ops.forEach(o => L.push({ id: o.id, kind: '교사 의견', text: o.label + ': ' + o.text, on: true, w: 3 }));
   if (E.aiOld && E.aiOld.text) L.push({ id: 'aiold', kind: '원다이어리 평어 초안', text: E.aiOld.text, on: true, w: 3 });
   E.obs.forEach(o => L.push({ id: o.id, kind: o.group ? '관찰(모둠)' : '관찰일지', date: o.date, text: o.text, on: true, w: 2 }));
@@ -428,6 +473,11 @@ export function demoData() {
       morningDailyCheck: { [d(4, 1)]: true, [d(4, 2)]: true, [d(4, 3)]: i % 2 === 0 }
     }))
   };
+  // 날짜가 남는 미션 이력: 1번은 2학기에 늘고, 2번은 한결같고, 3번은 줄고, 나머지는 비슷함
+  M.praise.students.forEach((s, i) => [4, 5, 6, 9, 10, 11].forEach((m, mi) => [8, 15, 22].forEach((dd, k) => {
+    const late = mi >= 3, yes = i === 0 ? (late || k === 0) : i === 1 ? true : i === 2 ? (!late || k === 0) : (mi + k + i) % 2 === 0;
+    if (yes) s.missionHistory.push({ date: d(m, dd), category: '아침활동', title: '아침 책 읽기' });
+  })));
   const svg = (t, c) => 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="300" height="300" fill="' + c + '"/><text x="150" y="160" font-size="26" text-anchor="middle" fill="#fff" font-family="sans-serif">' + t + '</text></svg>');
   const cls = [['c1', d(4, 18), '봄 꽃 관찰 기록', '과학'], ['c2', d(5, 30), '생태 세밀화', '미술'], ['c3', d(9, 20), '우리 고장 소개 책', '사회'], ['c4', d(11, 7), '긴긴밤 독서 감상문', '국어']];
   const works = [];

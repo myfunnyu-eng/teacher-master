@@ -968,10 +968,15 @@ function yHaeng(el) {
     const ev = evidenceList(collect(st, 'haeng')).map(e => Object.assign(e, { on: H.sel[e.id] === undefined ? e.on : H.sel[e.id] }));
     const groups = {}; ev.forEach(e => (groups[e.kind] = groups[e.kind] || []).push(e));
     const basis = new Set(H.basis || []);
+    const byId = new Map(ev.map(e => [e.id, e])), chg = k => ((H.change || {})[k] || []).map(id => byId.get(id)).filter(Boolean);
+    const chgLine = e => '<div>· ' + (e.date ? esc(e.date) + ' ' : '') + '<span class="muted">[' + esc(e.kind) + ']</span> ' + esc(e.text) + '</div>';
+    const chgHtml = !H.text || !H.change ? '' : chg('before').length + chg('after').length
+      ? '<div class="note green small" id="chgBox" style="margin-top:8px"><b>📈 긍정적 변화의 근거</b> <span class="muted">초안을 쓸 때 견준 기록입니다. 글과 맞는지 확인해 주세요.</span>' + (chg('before').length ? '<div style="margin-top:4px"><b>앞 시기</b></div>' + chg('before').map(chgLine).join('') : '') + (chg('after').length ? '<div style="margin-top:4px"><b>뒤 시기 · 비교</b></div>' + chg('after').map(chgLine).join('') : '') + '</div>'
+      : '<div class="note small" id="chgBox" style="margin-top:8px">📈 앞뒤 기록에서 뚜렷한 변화를 찾지 못했습니다. 알고 계신 변화를 [추가 메모]에 적고 다시 만들면 들어갑니다.</div>';
     box.innerHTML = `
     <div class="card"><div class="row"><h3 style="margin:0">${esc(st.name)} · 근거 자료</h3><span class="tag">${ev.filter(e => e.on).length}/${ev.length} 포함</span><span class="sp"></span>
       <button class="btn sm" id="allOn">모두 포함</button><button class="btn sm" id="allOff">모두 빼기</button></div>
-      <p class="small muted" style="margin:6px 0">체크한 자료만 AI에 보냅니다(이름은 가림). 회색 표시는 민감할 수 있어 기본으로 빠져 있습니다. ★는 지난 초안에 실제로 쓰인 근거입니다. 상담 메모는 <a href="#base/counsel">기초데이터 → 상담 기록</a>에서 넣고 고칩니다.</p>
+      <p class="small muted" style="margin:6px 0">체크한 자료만 AI에 보냅니다(이름은 가림). 회색 표시는 민감할 수 있어 기본으로 빠져 있습니다. ★는 지난 초안에 실제로 쓰인 근거입니다. <b>앞뒤 비교</b>는 1학기와 2학기 기록을 견주어 나아진 점과 한결같은 점만 모은 것입니다. 상담 메모는 <a href="#base/counsel">기초데이터 → 상담 기록</a>에서 넣고 고칩니다.</p>
       ${Object.keys(groups).map(k => `<h4>${esc(k)} <span class="muted small">${groups[k].length}</span></h4>` + groups[k].map(e => `<label class="ev ${e.on ? '' : 'off'}"><input type="checkbox" data-ev="${esc(e.id)}" ${e.on ? 'checked' : ''}><span class="d">${esc(e.date || '')}</span><span class="tx">${H.caseId === e.id ? '<span class="tag gold" title="AI가 실제 사례로 넣은 기록">실제 사례</span> ' : ''}${basis.has(e.id) ? '★ ' : ''}${esc(e.text)}${e.sensitive ? ' <span class="tag gray">민감</span>' : ''}</span></label>`).join('')).join('') || '<div class="empty">모인 자료가 없습니다. 키워드만으로도 초안을 만들 수 있습니다.</div>'}
     </div>
     <div class="card"><h3>선생님 입력</h3><div class="grid g2">
@@ -983,6 +988,7 @@ function yHaeng(el) {
     <div class="card"><div class="row"><h3 style="margin:0">행동특성 및 종합의견</h3>${H.locked ? '<span class="tag">확정</span>' : ''}<span class="sp"></span>
       <button class="btn sm" id="cp">복사</button><button class="btn sm ${H.locked ? '' : 'pri'}" id="lk">${H.locked ? '확정 풀기' : '확정'}</button></div>
       ${editorHtml('ht2', H.text, limit, H.locked, 170)}
+      ${chgHtml}
       ${(H.hist || []).length > 1 ? '<details style="margin-top:8px"><summary class="small muted">이전 초안 ' + (H.hist.length - 1) + '개</summary>' + H.hist.slice(1).map((h, i) => `<div class="ev"><span class="d">${new Date(h.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span><span class="tx">${esc(h.text)}</span><button class="btn sm" data-restore="${i + 1}">되돌리기</button></div>`).join('') + '</details>' : ''}
     </div>`;
     box.querySelectorAll('[data-ev]').forEach(c => c.onchange = () => { H.sel[c.dataset.ev] = c.checked; c.closest('.ev').classList.toggle('off', !c.checked); saveDraft(st.id); });
@@ -1005,7 +1011,7 @@ async function genHaeng(st) {
   const H = D(st.id).haeng = D(st.id).haeng || {}; H.sel = H.sel || {};
   const ev = evidenceList(collect(st, 'haeng')).map(e => Object.assign(e, { on: H.sel[e.id] === undefined ? e.on : H.sel[e.id] }));
   const r = await AI.draftHaeng(st, ev, { keywords: H.keywords, growth: H.growth, memo: H.memo, tone: H.tone });
-  pushHist(H, H.text); H.text = r.text; H.basis = r.basis; H.caseId = r.caseId || ''; pushHist(H, r.text);
+  pushHist(H, H.text); H.text = r.text; H.basis = r.basis; H.caseId = r.caseId || ''; H.change = r.change || null; pushHist(H, r.text);
   await saveDraft(st.id, true);
 }
 async function batch(kind, label, fn) {

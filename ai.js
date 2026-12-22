@@ -1,7 +1,7 @@
 /* =====================================================================
  * ai.js : AI 초안 작성 (학생 이름은 보내지 않음), 기재요령 점검, 글자 수
  * ===================================================================== */
-import { M, nameKey, flowOn } from './model.js';
+import { M, nameKey, flowOn, ymd, splitDates } from './model.js';
 import { bankLines } from './subjsrc.js';
 
 export const DEFAULT_FORBIDDEN = [
@@ -189,21 +189,32 @@ export async function draftHaeng(st, evidence, opt) {
   const limit = (M.settings.limits || DEFAULT_LIMITS).haeng;
   const used = evidence.filter(e => e.on);
   if (!used.length && !opt.keywords && !opt.growth) throw new Error('포함된 근거가 없습니다. 근거를 하나 이상 체크하거나 키워드를 적어 주세요.');
-  if (useDemo()) return { text: demoText([opt.keywords, ...used.slice(0, 4).map(e => e.text.split(':').pop())], limit), basis: used.slice(0, 4).map(e => e.id) };
-  const ev = used.map(e => '- (' + e.id + ') [' + e.kind + (e.date ? ' ' + e.date : '') + '] ' + mask(e.text, st)).join('\n');
+  // 앞 시기·뒤 시기로 나눠 보내 변화를 견주게 함
+  const SP = splitDates(used.map(e => e.date || ''));
+  const line = e => '- (' + e.id + ') [' + e.kind + (e.date ? ' ' + e.date : '') + '] ' + mask(e.text, st);
+  const cmp = used.filter(e => e.kind === '앞뒤 비교'), rest = used.filter(e => e.kind !== '앞뒤 비교');
+  const early = SP ? rest.filter(e => ymd(e.date) && ymd(e.date) < SP.cut) : [], late = SP ? rest.filter(e => ymd(e.date) >= SP.cut) : [];
+  const other = rest.filter(e => !early.includes(e) && !late.includes(e));
+  const ev = [['앞뒤 비교 — 두 시기를 세어 견준 자료', cmp], ['앞 시기 ' + (SP ? SP.la : ''), early], ['뒤 시기 ' + (SP ? SP.lb : ''), late], [SP ? '1년 전체 · 날짜 없는 기록' : '시기를 나눌 수 없는 기록', other]]
+    .filter(g => g[1].length).map(g => '〈' + g[0] + '〉\n' + g[1].map(line).join('\n')).join('\n');
+  if (useDemo()) return { text: demoText([opt.keywords, ...rest.slice(0, 4).map(e => e.text.split(':').pop())], limit), basis: rest.slice(0, 4).map(e => e.id), change: { before: early.slice(0, 1).map(e => e.id), after: late.slice(-1).concat(cmp.slice(0, 1)).map(e => e.id) } };
   const prompt = [
     '당신은 초등학교 담임교사의 생활기록부 "행동특성 및 종합의견" 작성을 돕는 보조자입니다.',
     '아래 1년 동안의 기록을 종합하여 학생의 생활 습관·정서, 학습 태도·특기, 교우 관계·책임감, 성장을 4단계 틀에 맞춰 담은 글을 쓰세요.',
     '',
     '[작성 원칙]',
     STYLE,
-    '- [4단계 틀] 다음 순서로 3~5개의 긴 문장을 씁니다. ① 생활 습관·정서(차분함, 긍정적 태도, 감정 조절, 자신감) → ② 학습 태도·특기·흥미(호기심, 발표, 독서, 예체능, 문제 해결) → ③ 교우 관계·책임감(배려, 공감, 양보, 1인 1역·맡은 일) → ④ 1년 동안의 성장과 앞으로에 대한 격려.',
+    '- [4단계 틀] 다음 순서로 3~5개의 긴 문장을 씁니다. ① 생활 습관·정서(차분함, 긍정적 태도, 감정 조절, 자신감) → ② 학습 태도·특기·흥미(호기심, 발표, 독서, 예체능, 문제 해결) → ③ 교우 관계·책임감(배려, 공감, 양보, 1인 1역·맡은 일) → ④ 1년 동안의 긍정적 변화(근거와 함께)와 앞으로에 대한 격려.',
     '- 교과 수업 활동과 작품 내용(글쓰기, 미술 작품, 단원 활동 등)은 쓰지 않습니다. 교과 평어에 이미 들어가기 때문입니다.',
     '- 출결(결석·지각 없이 등)은 쓰지 않습니다.',
     '- 우선순위: 담임교사 키워드·교사 의견·원다이어리 평어 초안 > 관찰일지·칭찬(칭찬밭)·상담 기록 > 하루 기록·역할·미션 등 누적 기록.',
     '- [고르고 잇기] 기록을 새로 지어 두루뭉술하게 바꾸지 말고, 분량에 맞게 4단계 틀의 네 영역에서 고루 골라 기록의 구체적인 내용을 살린 채 문장과 문장이 자연스럽게 이어지도록 다듬습니다. 한 영역의 기록만으로 채우지 않습니다.',
     '- "원다이어리 평어 초안"은 선생님이 그때그때 써 둔 글이라 빠진 영역이 있을 수 있습니다. 그 내용은 살리고, 빠진 영역은 다른 기록으로 채웁니다.',
     '- [상담 기록] 담임교사가 학생 상담을 준비하며 적은 메모입니다. 학생의 노력, 달라진 모습, 장점, 스스로 정한 목표와 그 실천만 골라 씁니다. 가정 사정·가족·건강·교우 갈등·부모님 말씀·학업 부진은 글에 드러내지 않습니다. 메모의 짧은 표현은 그대로 옮기지 말고 생활기록부 문장으로 바꿉니다. 상담에서 확인된 성장 모습은 1년의 변화("~하던 모습에서 ~하게 됨")를 보여 주는 근거로 쓰면 좋습니다.',
+    '- [긍정적 변화 — 꼭 넣기] 앞 시기(학기 초·1학기) 기록과 뒤 시기(2학기·최근) 기록을 견주어, 같은 면에서 나아진 점을 하나(많아도 둘) 찾아 한 문장으로 씁니다. 여러 앱의 기록(원다이어리 관찰일지·교사 의견, 칭찬밭 칭찬·미션, 포트폴리오, 하루 기록, 상담 기록)을 서로 맞대어 보고, 두 곳 이상에서 같은 변화가 보이면 그것을 먼저 고릅니다.',
+    '- [변화의 근거] 변화 문장에는 달라졌다고 볼 수 있는 실제 근거(앞에서 보인 모습과 뒤에서 보인 구체적인 행동)를 함께 씁니다. 예: "학기 초에는 작은 목소리로 조심스럽게 발표하였으나, 2학기에는 모둠 대표로 나서서 의견을 정리해 말하는 등 자신감이 크게 자람." "자신감이 향상됨"처럼 근거 없이 결과만 쓰지 않습니다.',
+    '- "앞뒤 비교" 자료는 두 시기의 기록을 앱이 세어 견준 것입니다. 횟수·퍼센트·글자 수와 앱 이름은 쓰지 말고 말로 풀어 씁니다(예: "아침 활동을 스스로 챙기는 날이 눈에 띄게 늘어남"). "한결같음"은 변화가 아니라 1년 내내 이어 온 꾸준함의 근거입니다.',
+    '- 앞의 모습은 낮추지 않고 부드럽게 씁니다. 앞 시기나 뒤 시기 가운데 한쪽 기록만 있거나 나아진 점이 보이지 않으면 변화를 지어내지 말고, 1년 동안 한결같이 이어 온 모습을 근거와 함께 씁니다. 변화 문장과 실제 사례가 같은 장면이면 한 번만 씁니다.',
     '- 구체적인 행동 사례를 근거로 특성을 서술하고(예: 어떤 상황에서 어떻게 행동함), 막연한 칭찬만 나열하지 않습니다.',
     '- [실제 사례 한 가지] 1년 기록 가운데 그 학생만의 구체적인 장면(언제·어떤 상황에서·무엇을 했는지)이 담긴 칭찬할 만한 기록이 있으면, 가장 그 학생다운 것 하나를 골라 실제 있었던 일로 한 문장에 넣습니다. 예: "체육 시간에 넘어진 친구를 먼저 일으켜 보건실까지 데려다주는 등 ~함." 이렇게 하면 글이 그 학생의 진짜 모습으로 읽힙니다.',
     '- 이 사례는 관찰일지·칭찬·하루 기록·상담 기록 같은 실제 기록에서만 고르고, "지도 기록"이나 단점이 드러나는 장면은 고르지 않습니다. 기록에 구체적인 장면이 없으면 사례를 지어내지 말고 넣지 않습니다. 날짜·다른 학생 이름은 쓰지 않습니다.',
@@ -224,10 +235,13 @@ export async function draftHaeng(st, evidence, opt) {
     ev,
     '',
     '아래 JSON 형식으로만 답하세요.',
-    '{"text": "완성된 행동특성 및 종합의견 한 문단", "basis": ["실제로 반영한 근거 번호들"], "case": "실제 사례로 넣은 근거 번호 하나 (넣지 않았으면 빈 문자열)"}'
+    '{"text": "완성된 행동특성 및 종합의견 한 문단", "basis": ["실제로 반영한 근거 번호들"], "case": "실제 사례로 넣은 근거 번호 하나 (넣지 않았으면 빈 문자열)", "change": {"before": ["변화 문장에서 앞 모습의 근거 번호"], "after": ["뒤 모습의 근거 번호"]}}',
+    '- change에는 변화 문장에 실제로 쓴 근거만 넣고, 변화를 쓰지 않았으면 두 목록을 모두 비웁니다. "앞뒤 비교" 자료는 after에 넣습니다.'
   ].filter(x => x !== '').join('\n');
   const j = parseJson(await callAI(prompt, true));
-  return { text: clean(j.text), basis: Array.isArray(j.basis) ? j.basis.map(String) : [], caseId: j.case ? String(j.case).replace(/[()\s]/g, '') : '' };
+  const known = new Set(used.map(e => e.id)), ids = v => (Array.isArray(v) ? v : []).map(x => String(x).replace(/[()]/g, '').trim()).filter(x => known.has(x));
+  const ch = j.change || {};
+  return { text: clean(j.text), change: { before: ids(ch.before), after: ids(ch.after) }, basis: Array.isArray(j.basis) ? j.basis.map(String) : [], caseId: j.case ? String(j.case).replace(/[()\s]/g, '') : '' };
 }
 
 /* ---------- 2) 교과 평어 : 포트폴리오 활동 평어 + 평가계획 → 3~4문장 ---------- */
