@@ -266,10 +266,23 @@ export function praiseOf(st) {
   const m = matcher(st);
   return M.praise.students.find(p => m(p.name)) || null;
 }
-function countTrue(map) {
-  let n = 0, t = 0;
-  Object.keys(map || {}).forEach(k => { if (isDate(k) && !inYear(k)) return; t++; const v = map[k]; if (v === true || v === 1 || v === 'O' || (v && typeof v === 'object' && (v.done || v.ok || v.checked))) n++; });
-  return { n, t };
+
+/* 칭찬밭의 요일 체크 칸(morningDailyCheck 등)과 speechCount·angelCount·homeworkCheck는 날마다·주마다 비워지므로 누적은 날짜가 남는 기록으로 셈 */
+function missionDays(p, cat) { return new Set((p.missionHistory || []).filter(h => h && h.category === cat && ymd(h.date) && inYear(h.date)).map(h => ymd(h.date))); }
+/** 1년 동안 한 날 n / 반에서 그 활동을 확인한 날 t (전입 앞·결석한 날 제외) */
+function yearDays(st, p, cat) {
+  const T = transferOf(st), att = attendanceOf(st).filter(a => /결석/.test(a.status)), all = new Set();
+  M.praise.students.forEach(s => missionDays(s, cat).forEach(d => all.add(d)));
+  const here = Array.from(all).filter(d => !(T && d < T.date) && !att.some(a => d >= a.date && d <= a.end)), mine = missionDays(p, cat);
+  return { n: here.filter(d => mine.has(d)).length, t: here.length };
+}
+/** 1년 발표 횟수. 횟수(speechLog)를 남기기 전의 날은 점수 기록으로 짐작한 최소 횟수라 min = true */
+function yearSpeech(p) {
+  const days = {}, log = p.speechLog || {}; let min = false;
+  (p.missionHistory || []).forEach(h => { if (h && h.category === '발표 칭찬' && ymd(h.date) && inYear(h.date)) days[ymd(h.date)] = Math.max(days[ymd(h.date)] || 0, /3회째/.test(h.title) ? 3 : 1); });
+  Object.keys(days).forEach(d => { if (log[d] === undefined) min = true; });
+  Object.keys(log).forEach(d => { if (inYear(d)) days[d] = Number(log[d]) || 0; });
+  return { n: Object.keys(days).reduce((a, d) => a + days[d], 0), min };
 }
 
 /* ---------------- 앞뒤 시기 비교 (행동발달 평어의 "긍정적 변화" 근거) ---------------- */
@@ -385,13 +398,13 @@ export function collect(st, ctx) {
     const mis = {}, onM = on('p.missions'); (onM ? p.missionHistory || [] : []).filter(x => inYear(x.date)).forEach(x => { const k = str(x.category || '미션'); (mis[k] = mis[k] || []).push(str(x.title)); });
     const roles = [], onR = on('p.roles'); (onR ? p.roleLog || [] : []).forEach((r, i) => { if (r.role) roles.push({ id: 'role:' + i, text: r.role + (r.from ? ' (' + r.from + (r.to ? '~' + r.to : '~') + ')' : '') }); });
     (onR ? [p.assignedRole1, p.assignedRole2] : []).forEach((r, i) => { if (r && !roles.some(x => x.text.indexOf(r) === 0)) roles.push({ id: 'role:now' + i, text: r + ' (현재)' }); });
-    const hw = !onM ? 0 : Object.keys(p.homeworkCheck || {}).filter(k => p.homeworkCheck[k]).length, hwT = (cfg.homeworkList || []).length;
+    const none = { n: 0, t: 0 }, sp = onM ? yearSpeech(p) : { n: 0, min: false };
     E.p = {
       angel, red, roles,
       missions: Object.keys(mis).map(k => ({ id: 'm:' + k, text: k + ' ' + mis[k].length + '회' + (mis[k].length ? ' (예: ' + Array.from(new Set(mis[k])).slice(0, 3).join(', ') + ')' : '') })),
-      speech: onM ? Number(p.speechCount) || 0 : 0, angelCount: on('p.angel') ? Number(p.angelCount) || angel.length : 0, points: onM ? Number(p.accumulatedPoints) || 0 : 0,
-      morning: countTrue(onM ? p.morningDailyCheck : null), roleCheck: countTrue(onR ? p.roleDailyCheck : null), zero: countTrue(onM ? p.zeroWasteDailyCheck : null),
-      homework: { n: hw, t: onM ? Math.max(hwT, hw) : 0 }
+      speech: sp.n, speechMin: sp.min, angelCount: angel.length, points: onM ? Number(p.accumulatedPoints) || 0 : 0,
+      morning: onM ? yearDays(st, p, '아침활동') : none, roleCheck: onR ? yearDays(st, p, '1인 1역') : none, zero: onM ? yearDays(st, p, '잔반 ZERO') : none,
+      homework: onM ? yearDays(st, p, '숙제') : none
     };
   }
   E.daily = [];
@@ -444,12 +457,12 @@ export function evidenceList(E) {
     E.p.roles.forEach(r => L.push({ id: r.id, kind: '1인1역', text: r.text, on: true, w: 1 }));
     E.p.missions.forEach(x => L.push({ id: x.id, kind: '미션', text: x.text, on: true, w: 1 }));
     const st = [];
-    if (E.p.speech) st.push('발표 ' + E.p.speech + '회');
-    if (E.p.morning.t) st.push('아침 미션 ' + E.p.morning.n + '/' + E.p.morning.t + '일');
+    if (E.p.speech) st.push('발표 ' + E.p.speech + '회' + (E.p.speechMin ? ' 이상' : ''));
+    if (E.p.morning.t) st.push('아침 활동 ' + E.p.morning.n + '/' + E.p.morning.t + '일');
     if (E.p.roleCheck.t) st.push('역할 수행 확인 ' + E.p.roleCheck.n + '/' + E.p.roleCheck.t + '일');
-    if (E.p.homework.t) st.push('과제 확인 ' + E.p.homework.n + '/' + E.p.homework.t + '건');
+    if (E.p.homework.t) st.push('과제 확인 ' + E.p.homework.n + '/' + E.p.homework.t + '일');
     if (E.p.zero.t) st.push('제로웨이스트 ' + E.p.zero.n + '/' + E.p.zero.t + '일');
-    if (st.length) L.push({ id: 'stat', kind: '누적 기록', text: st.join(', '), on: true, w: 1 });
+    if (st.length) L.push({ id: 'stat', kind: '누적 기록', text: '1년 동안 ' + st.join(', '), on: true, w: 1 });
     E.p.red.forEach(a => L.push({ id: a.id, kind: '지도 기록', date: a.date, text: a.text, on: false, w: 1, sensitive: true }));
   }
   (E.daily || []).forEach(d => L.push({ id: 'd:' + d.id, kind: d.kind === '지도' ? '지도 기록' : '하루 기록', date: d.date, text: (d.kind === '관찰' ? '' : '[' + d.kind + '] ') + (d.sit ? d.sit + ': ' : '') + d.text, on: d.kind !== '지도', w: d.kind === '칭찬' ? 2 : 1, sensitive: d.kind === '지도' }));
@@ -502,7 +515,7 @@ export function demoData() {
   M.diary = { sheets, settings: { hk_ai_headers: JSON.stringify(['학습 태도', '교우 관계', '성장한 점']) }, demo: true };
   M.praise = {
     config: { homeworkList: ['h1', 'h2', 'h3', 'h4', 'h5'] }, students: names.map((n, i) => ({
-      id: 'p' + i, name: n, num: i + 1, speechCount: 5 + i * 3, angelCount: 3 + (i % 4),
+      id: 'p' + i, name: n, num: i + 1, speechLog: { [d(5, 11)]: 2 + (i % 3), [d(10, 13)]: 1 + i },
       angelReasons: [{ id: 1 + i, date: d(4, 3 + i), reason: '친구 도와주기', note: '' }, { id: 20 + i, date: d(9, 5 + i), reason: '정리정돈 솔선수범', note: '' }, { id: 40 + i, date: d(11, 2 + i), reason: '친구 추천 칭찬', note: '모둠 친구가 추천' }].slice(0, 1 + (i % 3)),
       redCardReasons: i === 2 ? [{ id: 9, date: d(5, 13), reason: '수업 중 장난', note: '' }] : [],
       missionHistory: [{ date: d(4, 2), category: '자율 미션', title: '독서 20분' }, { date: d(5, 2), category: '자율 미션', title: '줄넘기 100개' }, { date: d(6, 2), category: '아침 미션', title: '시 한 편 필사' }].slice(0, 1 + (i % 3)),
