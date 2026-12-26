@@ -162,7 +162,25 @@ table.t tr:hover td{background:#faf8f2}
 .album .work img{width:150px;height:150px;object-fit:cover;border-radius:6px;margin:4px 4px 0 0}
 .album .chips span{display:inline-block;background:var(--soft);border-radius:99px;padding:2px 10px;margin:3px 4px 0 0;font-size:13px}
 .album .letter{background:#faf7ef;border-radius:10px;padding:14px 16px;white-space:pre-wrap}
+/* ---------- 통지표 (mm 단위, report.js) ---------- */
+#rpv{--z:1;overflow:hidden}.split>*{min-width:0}
+.rp{position:relative;width:210mm;height:297mm;background:#fff;color:#000;overflow:hidden;margin:0 auto 14px;font:10pt/4.98mm Gulim,"굴림",GulimChe,"Noto Sans KR","Malgun Gothic",sans-serif;letter-spacing:0}
+#rpv .rp{zoom:var(--z);box-shadow:0 1px 8px #0003}
+.rp .c{position:absolute;display:flex;align-items:center;justify-content:center;text-align:center;white-space:pre-line}
+.rp .bd{outline:.15mm solid #000;outline-offset:-.075mm}
+.rp .b{font-weight:700}
+.rp .tx{display:block;text-align:left;padding:0 0 0 1.8mm}
+.rp .tx.wide{padding-left:3.5mm}.rp .che{font-family:GulimChe,"굴림체",Gulim,"Noto Sans KR",sans-serif}
+.rp svg{display:block;overflow:visible}.rp text{font-size:3.528px;white-space:pre;fill:#000}
+.rp .none{color:#b5462f;font-size:9pt}
+.rp .big{font-size:20pt;font-weight:700}.rp .tt{font:700 12pt GulimChe,"굴림체",sans-serif;color:#0000a0;justify-content:flex-start}.rp .sch{font-weight:700;justify-content:flex-start}
+.rp .yr{font-family:Batang,"바탕",serif;justify-content:flex-end;gap:1.5mm}.rp .yr b{font-size:12pt;color:#9f7360}
+.rp .mk{background:#2f7fc0;clip-path:polygon(0 0,60% 0,100% 50%,60% 100%,0 100%);print-color-adjust:exact;-webkit-print-color-adjust:exact}
+.rpt td,.rpt th{text-align:center!important;white-space:nowrap}.rpt td:first-child{text-align:left!important}
+.num2.hi{background:var(--goldbg)}.num2.lo{background:var(--bluebg)}.num2.no{color:var(--warn)}span.num2{padding:1px 6px;border-radius:5px}
+@page rp{size:A4;margin:0}
 @media print{
+  .rpprint .rp{page:rp;margin:0;break-after:page}.rpprint .rp:last-child{break-after:auto}.rpprint .none{visibility:hidden}
   body{background:#fff}
   #app,#toast,#busy,#gate{display:none!important}
   #printArea{display:block!important}

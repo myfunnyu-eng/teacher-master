@@ -8,6 +8,7 @@ import * as AI from './ai.js';
 import * as DY from './daily.js';
 import { buildPrompts } from './prompts.js';
 import { neisGuideHTML, bindNeisGuide } from './neis-guide.js';
+import * as RP from './report.js';
 import { subjUnits, chosenUnits, pickUnits, markPicked, sentsHi, parseBankText } from './subjsrc.js';
 
 const CFG = window.TM_CONFIG;
@@ -311,6 +312,7 @@ function renderSide() {
         <li><a href="#year/subj"${on('year', 'subj')}>교과 평어</a></li>
         <li><a href="#year/chang"${on('year', 'chang')}>창체 평어</a></li>
         <li><a href="#year/haeng"${on('year', 'haeng')}>행동발달 평어</a></li>
+        <li><a href="#year/report"${on('year', 'report')}>통지표 미리보기</a></li>
         <li><a href="#year/album"${on('year', 'album')}>학부모용 PDF</a></li>
         <li><a href="#year/neis"${on('year', 'neis')}>나이스 올리기</a></li>
         <li><a href="#year/close"${on('year', 'close')}>마감 · 백업</a></li>
@@ -895,14 +897,14 @@ function dGuide(el) {
 
 /* ================= 6. 연말 종합 ================= */
 function vYear(el) {
-  const tabs = [['record', '학생별 1년 기록'], ['subj', '교과 평어'], ['chang', '창체 평어'], ['haeng', '행동발달 평어'], ['album', '학부모용 PDF'], ['neis', '나이스 올리기'], ['close', '마감 · 백업']];
+  const tabs = [['record', '학생별 1년 기록'], ['subj', '교과 평어'], ['chang', '창체 평어'], ['haeng', '행동발달 평어'], ['report', '통지표 미리보기'], ['album', '학부모용 PDF'], ['neis', '나이스 올리기'], ['close', '마감 · 백업']];
   const b = route.b || 'record';
   head(el, '연말 종합', '세 앱의 1년 기록을 학생별로 모아 평어와 성장 기록을 만듭니다.');
   el.insertAdjacentHTML('beforeend', `<div class="tabs">${tabs.map(t => `<a href="#year/${t[0]}" class="${t[0] === b ? 'on' : ''}">${t[1]}</a>`).join('')}</div><div id="yv"></div>`);
   const chg = ['record', 'subj', 'chang', 'haeng', 'album'].includes(b) ? FL.changesFor(b) : [];
   if (chg.length) $('yv').insertAdjacentHTML('beforebegin', `<div class="note" style="margin-bottom:12px">📌 지난번 확인한 뒤 바뀐 자료가 있습니다: ${chg.map(x => esc(FL.APPS.find(a => a.k === x.s.app).name + ' › ' + x.s.menu) + ' ' + FL.changeCount(x.c) + '건').join(', ')}. 이미 쓴 평어에 반영할지 살펴보세요. <a href="#base/flow">무엇이 바뀌었는지 보기</a></div>`);
   if (!M.roster.length) { $('yv').innerHTML = '<div class="card empty">학생 명부가 비어 있습니다. <a href="#base/roster">기초데이터 → 학생 명부</a>를 먼저 만들어 주세요.</div>'; return; }
-  ({ record: yRecord, subj: ySubj, chang: yChang, haeng: yHaeng, album: yAlbum, neis: yNeis, close: yClose }[b] || yRecord)($('yv'));
+  ({ record: yRecord, subj: ySubj, chang: yChang, haeng: yHaeng, report: yReport, album: yAlbum, neis: yNeis, close: yClose }[b] || yRecord)($('yv'));
 }
 function studentSplit(el, kind, body) {
   const sel = M.roster.find(s => s.id === route.c) || M.roster[0];
@@ -1590,6 +1592,57 @@ async function printAlbums(list) {
   await Promise.all(imgs.map(im => im.complete ? 0 : new Promise(r => { im.onload = im.onerror = r; })));
   busy(null);
   const t = document.title; document.title = list.length === 1 ? list[0].name + '_' + M.year + '_성장기록' : M.year + '_학급_성장기록';
+  setTimeout(() => { window.print(); document.title = t; }, 200);
+}
+
+/* ---------- 통지표 미리보기 (나이스 생활통지표 양식 · 줄 수 · 쪽수) ---------- */
+function reportOpts() { const K = neisClass(); return Object.assign({ school: '', teacher: '', days: '', sem: curSem()[0], club: '', extra: '', own: '', order: 'last' }, M.settings.report || {}, { year: M.year, grade: K.grade, cls: K.cls }); }
+/** 학급 전체를 양식에 채워 봄. 빈 칸은 그 칸의 학급 가운데 줄 수로 어림 */
+function reportAll() {
+  const o = reportOpts(), ros = M.roster.slice().sort((a, b) => a.no - b.no);
+  const rows = ros.map(st => { const d = M.drafts[st.id] || {}, S = {}; RP.RP_SUBJ.forEach(x => { S[x] = String(((d.subj || {})[x] || {}).text || '').trim(); }); const c = d.chang || {}, has = [c.jayul, c.text, c.dong, c.jinro].some(t => String(t || '').trim()); return { st, no: st.no, name: st.name, subj: S, chang: has ? RP.changText(c, o) : '', haeng: String((d.haeng || {}).text || '').trim() }; });
+  const mid = a => { a = a.filter(Boolean).sort((x, y) => x - y); return a.length ? a[a.length >> 1] : 0; };
+  const nOf = (t, k) => t ? RP.breakLines(t, k).length : 0;
+  const med = { subj: {}, chang: mid(rows.map(r => nOf(r.chang, 'chang'))), haeng: mid(rows.map(r => nOf(r.haeng, 'haeng'))) };
+  RP.RP_SUBJ.forEach(x => { med.subj[x] = mid(rows.map(r => nOf(r.subj[x], 'subj'))); });
+  rows.forEach(r => { r.L = RP.layout(r, o, med); r.blank = RP.RP_SUBJ.filter(x => !r.subj[x]).map(subjLabel).concat(r.chang ? [] : ['창체'], r.haeng ? [] : ['행동발달']); });
+  return { o, rows, med };
+}
+/** 줄 수 옆에 학급 보통보다 많이 길거나 짧은지 표시 */
+const reportGap = (n, m) => !n ? '<span class="tag warn">비어 있음</span>' : !m || Math.abs(n - m) < 2 || (n < m * 1.5 && n > m * .6) ? '' : n > m ? '<span class="tag gold">길어요</span>' : '<span class="tag blue">짧아요</span>';
+function yReport(el) {
+  const A = reportAll(), { o, rows, med } = A, pagesMax = Math.max(...rows.map(r => r.L.pages.length));
+  const set = `<details class="card" id="rpSet" ${o.school || o.teacher ? '' : 'open'}><summary style="cursor:pointer;font-weight:700">통지표에 들어갈 학교 · 학급 정보</summary><div class="grid g4" style="margin-top:8px">
+      ${[['school', '학교 이름'], ['teacher', '담임 이름'], ['days', '수업일수'], ['club', '동아리 부서 이름'], ['own', '학교자율시간 과목 이름']].map(([k, t]) => `<div><label class="f" for="rp_${k}">${t}</label><input type="text" id="rp_${k}" value="${esc(o[k])}"></div>`).join('')}
+      <div><label class="f" for="rp_sem">학기</label><select id="rp_sem">${['1', '2'].map(x => `<option ${String(o.sem) === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+      <div><label class="f" for="rp_order">차례</label><select id="rp_order"><option value="last" ${o.order !== 'first' ? 'selected' : ''}>교과 → 출결 · 창체 · 행발</option><option value="first" ${o.order === 'first' ? 'selected' : ''}>출결 · 창체 · 행발 → 교과</option></select></div></div>
+      <label class="f" for="rp_extra">동아리 글 뒤에 모두에게 붙는 줄 (스포츠클럽 · 자율동아리 등, 한 줄에 하나씩)</label><textarea id="rp_extra" style="min-height:56px" placeholder="예: (줄넘기부 : 방과후학교스포츠클럽)">${esc(o.extra)}</textarea>
+      <div class="row" style="margin-top:8px"><span class="small muted">학년 · 반은 <a href="#year/neis">나이스 올리기</a>에서 정한 값입니다. 출결은 나이스가 채우는 칸이라 비워 둡니다.</span><span class="sp"></span><button class="btn sm pri" id="rpSave">저장</button></div></details>`;
+  const save = () => { $('rpSave').onclick = async () => { const R = M.settings.report = Object.assign({}, M.settings.report || {}); ['school', 'teacher', 'days', 'club', 'own', 'sem', 'order', 'extra'].forEach(k => { R[k] = $('rp_' + k).value.trim(); }); try { await saveSettings(); } catch (e) { return toast('저장하지 못했습니다: ' + e.message, 6000); } yReport(el); }; };
+  if (!route.c) {
+    const full = rows.filter(r => !r.blank.length).length, by = {}; rows.forEach(r => { by[r.L.pages.length] = (by[r.L.pages.length] || 0) + 1; });
+    const num = (n, m) => `<td class="num2 ${!n ? 'no' : reportGap(n, m) ? n > m ? 'hi' : 'lo' : ''}">${n || '–'}</td>`;
+    el.innerHTML = set + `<div class="card"><div class="row"><h3 style="margin:0">학급 한눈에</h3><span class="sp"></span><button class="btn pri" id="rpAll">전체 학생 PDF 저장</button></div>
+      <div class="grid g3" style="margin:10px 0"><div class="stat"><b>${Object.keys(by).map(k => k + '쪽 ' + by[k] + '명').join(' · ')}</b><span>한 학생의 통지표 쪽수</span></div><div class="stat"><b>${full}/${rows.length}</b><span>모든 칸에 글이 있는 학생</span></div><div class="stat"><b>${med.haeng || '–'}줄 · ${med.chang || '–'}줄</b><span>행동발달 · 창체의 보통 줄 수</span></div></div>
+      <p class="small muted">숫자는 통지표에 인쇄되는 줄 수입니다. <span class="num2 hi">노란 칸</span>은 학급 보통보다 많이 길고, <span class="num2 lo">파란 칸</span>은 많이 짧습니다. 빈 칸은 학급 보통 줄 수(없으면 교과 3 · 창체 25 · 행동발달 6줄)로 어림해 쪽수를 냈습니다. 학생을 누르면 통지표가 나옵니다.</p>
+      <div style="overflow:auto"><table class="t rpt"><thead><tr><th>학생</th><th>쪽수</th>${RP.RP_SUBJ.map(x => `<th>${x === '학교자율' ? '자율시간' : x}</th>`).join('')}<th>창체</th><th>행발</th><th>마지막 쪽 남은 줄</th></tr></thead><tbody>
+      ${rows.map(r => `<tr><td style="white-space:nowrap"><a href="#year/report/${encodeURIComponent(r.st.id)}">${r.no}. ${esc(r.name)}</a></td><td class="${r.L.pages.length > 2 ? 'num2 hi' : ''}"><b>${r.L.pages.length}</b></td>${RP.RP_SUBJ.map(x => num(r.L.lines.subj[x], med.subj[x])).join('')}${num(r.L.lines.chang, med.chang)}${num(r.L.lines.haeng, med.haeng)}<td>${r.L.left}</td></tr>`).join('')}</tbody></table></div></div>`;
+    save(); $('rpAll').onclick = () => printReports(rows, o); return;
+  }
+  studentSplit(el, '', (box, st) => {
+    const r = rows.find(x => x.st.id === st.id), ln = r.L.lines;
+    const info = RP.RP_SUBJ.map(x => [subjLabel(x), r.subj[x], ln.subj[x], med.subj[x], '#year/subj/' + encodeURIComponent(x)]).concat([['창체', r.chang, ln.chang, med.chang, '#year/chang/' + st.id], ['행동발달', r.haeng, ln.haeng, med.haeng, '#year/haeng/' + st.id]]);
+    box.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">${esc(st.name)} · ${r.L.pages.length}쪽</h3><span class="tag gray">마지막 쪽에 ${r.L.left}줄 남음</span><span class="sp"></span><a class="btn sm" href="#year/report">← 학급 한눈에</a><button class="btn sm pri" id="rpOne">이 학생 PDF 저장</button></div>
+      <details style="margin-top:8px"><summary style="cursor:pointer" class="small">칸마다 글자 수와 줄 수 보기</summary><table class="t"><thead><tr><th>칸</th><th>글자</th><th>줄</th><th>학급 보통</th><th></th></tr></thead><tbody>${info.map(([t, x, n, m, h]) => `<tr><td><a href="${h}">${esc(t)}</a></td><td>${x.length || '–'}</td><td>${n || '–'}</td><td>${m ? m + '줄' : '–'}</td><td>${reportGap(n, m)}</td></tr>`).join('')}</tbody></table></details></div>
+      <div id="rpv">${RP.pagesHtml(r, r.L, o)}</div>`;
+    const v = $('rpv'), fit = () => { if (v.isConnected) v.style.setProperty('--z', Math.min(1, v.clientWidth / 794)); else ro.disconnect(); }, ro = new ResizeObserver(fit); ro.observe(v); fit();
+    $('rpOne').onclick = () => printReports([r], o);
+  });
+}
+function printReports(rows, o) {
+  $('printArea').innerHTML = '<div class="rpprint">' + rows.map(r => RP.pagesHtml(r, r.L, o)).join('') + '</div>';
+  const t = document.title; document.title = (rows.length === 1 ? rows[0].name : M.year + '_학급') + '_통지표_미리보기';
+  toast('인쇄 창에서 대상을 "PDF로 저장"으로 고르세요.', 4000);
   setTimeout(() => { window.print(); document.title = t; }, 200);
 }
 
