@@ -447,6 +447,31 @@ export function counselItems(c) {
   return str(c.text).split(/\n+/).map(l => l.replace(/^[\s\-•·*▶►■□○●◆◇※>]+/, '').trim()).filter(l => l.length >= 4).map((l, i) => ({ id: 'c:' + i, kind: '상담 기록', date: c.label || '', text: l, on: !COUNSEL_SENSITIVE.test(l), w: 2, sensitive: COUNSEL_SENSITIVE.test(l) }));
 }
 
+/**
+ * 기록이 더 필요한 학생 (학기 중에 미리 알리기). 관찰일지 · 칭찬 · 하루 기록처럼 선생님이 글로 남긴 것만 셈.
+ *  none: 하나도 없음 / few: 다른 학생의 절반보다 적음 / old: 반에 기록이 쌓인 날이 12일 넘게 지나도록 새 기록이 없음
+ *  방학에는 반 전체 기록이 멈추므로 날짜가 아니라 '반에 기록이 있던 날'로 잼. 전입생은 전입한 뒤의 날수로 견줌
+ */
+export function recordGaps() {
+  const rows = M.roster.map(st => {
+    const E = collect(st), T = transferOf(st);
+    const by = { obs: E.obs.map(x => x.date), angel: E.p ? E.p.angel.map(x => x.date) : [], daily: E.daily.map(x => x.date) };
+    return { st, obs: by.obs.length, angel: by.angel.length, daily: by.daily.length, dates: [].concat(by.obs, by.angel, by.daily).filter(Boolean).sort(), from: T ? T.date : '' };
+  });
+  const days = Array.from(new Set([].concat(...rows.map(r => r.dates)))).sort(), out = { ready: days.length >= 10, days: days.length, median: 0, rows: [] };
+  if (!out.ready) return out;
+  rows.forEach(r => { r.n = r.dates.length; r.days = days.filter(d => d >= r.from).length; r.last = r.dates[r.n - 1] || ''; r.quiet = days.filter(d => d > r.last && d >= r.from).length; });
+  const rate = rows.filter(r => r.days >= 5).map(r => r.n / r.days).sort((a, b) => a - b), med = rate.length ? rate[Math.floor(rate.length / 2)] : 0;
+  out.median = Math.round(med * days.length);
+  rows.forEach(r => {
+    const want = med * r.days;
+    r.why = r.days < 5 ? '' : !r.n ? 'none' : r.n < want / 2 && want - r.n >= 2 ? 'few' : r.quiet >= 12 ? 'old' : '';
+    if (r.why) out.rows.push(r);
+  });
+  const o = { none: 0, few: 1, old: 2 }; out.rows.sort((a, b) => o[a.why] - o[b.why] || a.n - b.n || a.st.no - b.st.no);
+  return out;
+}
+
 /** 행동발달 평어 근거 목록 (id, 종류, 날짜, 내용, 기본 포함 여부) */
 export function evidenceList(E) {
   const L = [];

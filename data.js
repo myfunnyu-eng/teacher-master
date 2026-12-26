@@ -146,23 +146,23 @@ export async function photoSrc(ref) {
 /* ---------------- 통합앱 저장 공간 (tm) ---------------- */
 // tm/settings , tm/y{학년도} (명부), tm/y{학년도}/drafts/{학생ID}, tm/bank_{종류}
 export const store = {
-  demo: false,
+  demo: false, pre: 'tmdemo:',
   async get(path) {
-    if (this.demo) { try { return JSON.parse(localStorage.getItem('tmdemo:' + path) || 'null'); } catch (e) { return null; } }
+    if (this.demo) { try { return JSON.parse(localStorage.getItem(this.pre + path) || 'null'); } catch (e) { return null; } }
     const s = await getDoc(doc(FB.hub.db, ...path.split('/')));
     return s.exists() ? s.data() : null;
   },
   async set(path, data) {
-    if (this.demo) { localStorage.setItem('tmdemo:' + path, JSON.stringify(data)); return; }
+    if (this.demo) { localStorage.setItem(this.pre + path, JSON.stringify(data)); return; }
     await setDoc(doc(FB.hub.db, ...path.split('/')), data);
   },
   async del(path) {
-    if (this.demo) { localStorage.removeItem('tmdemo:' + path); return; }
+    if (this.demo) { localStorage.removeItem(this.pre + path); return; }
     await deleteDoc(doc(FB.hub.db, ...path.split('/')));
   },
   async list(colPath) {
     if (this.demo) {
-      const out = {}; const pre = 'tmdemo:' + colPath + '/';
+      const out = {}; const pre = this.pre + colPath + '/';
       for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.indexOf(pre) === 0 && k.slice(pre.length).indexOf('/') === -1) out[k.slice(pre.length)] = JSON.parse(localStorage.getItem(k)); }
       return out;
     }

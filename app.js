@@ -3,7 +3,7 @@
  * ===================================================================== */
 import { initFirebase, hubUser, loginHub, logoutAll, isConnected, connectSource, loadDiary, loadPraise, loadPortfolio, photoSrc, store, writePfRoster, writePraiseRoster, writeDiaryRoster, applyRosterOps, sendPraiseNewRoster } from './data.js';
 import * as FL from './flow.js';
-import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, redStats, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder, parseGradeSheets, xlCovered, splitCounsel, noticeFor, flowOn, splitNo } from './model.js';
+import { M, SUBJECTS, nameKey, ymd, yearRange, inYear, autoRoster, sourceRoster, autoLink, guessStudent, findStudent, unmatchedNames, schoolEvents, lessonsBySubject, attendanceOf, absentOn, praiseOf, collect, evidenceList, recordGaps, redStats, demoData, parsePlanTsv, plansFor, covered, parseCurriculum, unitsFor, currDate, transferOf, memoTransfer, beforeTransfer, monthOrder, parseGradeSheets, xlCovered, splitCounsel, noticeFor, flowOn, splitNo } from './model.js';
 import * as AI from './ai.js';
 import * as DY from './daily.js';
 import { buildPrompts } from './prompts.js';
@@ -67,6 +67,9 @@ async function start() {
 
 async function startDemo() {
   store.demo = true; M.demoMode = true;
+  if (params.has('practice')) { // 2월 전환 연습: 체험 자료와도 섞이지 않게 따로 저장하고, 열 때마다 처음부터
+    store.pre = 'tmprac:'; Object.keys(localStorage).filter(k => k.startsWith('tmprac:')).forEach(k => localStorage.removeItem(k));
+  }
   M.settings = (await store.get('tm/settings')) || {};
   M.year = Number(M.settings.year) || defaultYear(); M.homeYear = M.year;
   demoData();
@@ -76,7 +79,7 @@ async function startDemo() {
     '2학기\t국어\t6. 감상과 표현의 즐거움\t문학\t[4국05-05] 작품을 즐겨 감상하는 태도를 지닌다.\t재미나 감동을 느끼며 작품을 감상하기\t산출물\t11월\t작품을 읽고 감동을 자신의 경험과 연결해 표현할 수 있다.\t작품을 읽고 재미나 감동을 표현할 수 있다.\t작품을 읽고 느낌을 말하려 노력한다.\n' +
     '2학기\t국어\t3. 정확하게 글을 써요\t쓰기\t[4국03-02] 보고하는 글을 쓴다.\t순서나 방법을 설명하는 글쓰기\t서술\t10월\t순서가 잘 드러나게 정확히 쓸 수 있다.\t순서가 드러나게 쓸 수 있다.\t순서를 생각하며 쓰려 노력한다.');
   showApp(); window.onhashchange = onRoute; onRoute();
-  toast('체험 모드: 가상의 학생 자료입니다. 이 브라우저에만 저장됩니다.', 4000);
+  if (!params.has('practice')) toast('체험 모드: 가상의 학생 자료입니다. 이 브라우저에만 저장됩니다.', 4000);
 }
 
 function defaultYear() { const d = new Date(); return d.getMonth() < 2 ? d.getFullYear() - 1 : d.getFullYear(); }
@@ -247,6 +250,12 @@ async function sendNewRoster(app) {
   } catch (e) { console.error(e); toast(nm + ' 새 명부 보내기 실패: ' + (/permission|insufficient/i.test((e.code || '') + e.message) ? '권한이 없습니다(그 앱의 보안 규칙·계정 확인)' : e.message), 8000); }
   busy(null); render(); setTimeout(() => { const r = $('rflow'); if (r) r.scrollIntoView(); }, 50);
 }
+/** 설정 저장 + 학년도가 바뀌면 새 해로 옮겨 감 (원다이어리 명부 받기가 저절로 열림) */
+async function moveYear(newYear) {
+  if (newYear !== M.homeYear) M.settings.diaryGate = { year: newYear, state: 'open' };
+  await saveSettings();
+  if (newYear !== M.year || newYear !== M.homeYear) { M.year = newYear; M.homeYear = newYear; await loadYear(); await rosterFlow(); }
+}
 async function saveSettings() { await store.set('tm/settings', M.settings); toast('설정을 저장했습니다.'); }
 
 /* ---------------- 평어 초안 저장 (학생별 문서) ---------------- */
@@ -276,7 +285,7 @@ window.go = go;
 
 function render() {
   renderSide();
-  const v = { home: vHome, base: vBase, diary: vDiary, praise: vPraise, portfolio: vPortfolio, daily: vDaily, year: vYear }[route.a] || vHome;
+  const v = { home: vHome, base: vBase, diary: vDiary, praise: vPraise, portfolio: vPortfolio, daily: vDaily, year: vYear, practice: vPractice }[route.a] || vHome;
   $('main').innerHTML = '';
   v($('main'));
   window.scrollTo(0, 0);
@@ -309,7 +318,7 @@ function renderSide() {
   </ul>
   <div class="foot">${esc(M.demoMode ? '체험 모드 (가상 자료)' : (user && user.email) || '')}<br>
     <button id="reloadBtn" style="margin-top:6px">자료 새로 읽기</button> ${M.demoMode ? '<button onclick="location.href=location.pathname">체험 끝내기</button>' : '<button id="logoutBtn">로그아웃</button>'}</div>`;
-  $('reloadBtn').onclick = async () => { if (M.demoMode) { demoData(); render(); return; } busy('세 앱의 자료를 다시 읽는 중...', 40); await loadSources(false); await syncRoster(); await rosterFlow(); await ensureSeen(); busy(null); render(); toast('새로 읽었습니다.'); };
+  $('reloadBtn').onclick = async () => { if (params.has('practice')) return location.reload(); if (M.demoMode) { demoData(); render(); return; } busy('세 앱의 자료를 다시 읽는 중...', 40); await loadSources(false); await syncRoster(); await rosterFlow(); await ensureSeen(); busy(null); render(); toast('새로 읽었습니다.'); };
   $('yrSel').onchange = async () => { const y = Number($('yrSel').value); busy(y + '학년도 기록을 읽는 중...', 50); M.year = y; try { await loadYear(); } catch (e) { toast(e.message, 5000); } busy(null); render(); toast(y + '학년도 기록입니다.' + (y !== (M.homeYear || y) ? ' 원다이어리·칭찬밭·포트폴리오에 그해 자료가 남아 있을 때만 보입니다.' : ''), 5000); };
   if ($('logoutBtn')) $('logoutBtn').onclick = () => logoutAll().then(() => location.reload());
 }
@@ -318,6 +327,19 @@ function head(el, title, sub, right) {
   el.insertAdjacentHTML('beforeend', `<div class="mtop"><div><button class="btn sm" id="menuBtn" onclick="document.getElementById('side').classList.toggle('open')">☰ 메뉴</button><h2>${title}</h2>${sub ? '<p>' + sub + '</p>' : ''}</div><div class="row">${right || ''}</div></div>`);
 }
 const hasText = (sid, k) => { const d = M.drafts[sid]; if (!d) return 0; const o = d[k] || {}; return o.locked ? 2 : (o.text || o.jayul) ? 1 : 0; };
+
+/* ---------------- 📌 기록이 더 필요한 학생 ---------------- */
+const GAP_WHY = { none: ['warn', '글 기록 없음'], few: ['gold', '다른 학생보다 적음'], old: ['blue', '최근 기록 없음'] };
+function gapCard() {
+  if (!isHomeYear() || !M.roster.length || (!M.diary && !M.praise)) return '';
+  const G = recordGaps(), miss = [!M.diary && '원다이어리', !M.praise && '칭찬밭'].filter(Boolean);
+  const note = miss.length ? '<p class="small muted" style="margin:8px 0 0">' + miss.join('·') + '이 연결되지 않아 그 앱의 기록은 빠져 있습니다.</p>' : '';
+  if (!G.ready) return `<div class="card"><h3>📌 기록이 더 필요한 학생</h3><p class="small muted" style="margin:0">반에 기록이 쌓인 날이 10일이 되면 알려 드립니다. (지금 ${G.days}일)</p>${note}</div>`;
+  return `<div class="card" id="gapCard"><h3>📌 기록이 더 필요한 학생 <span class="tag ${G.rows.length ? 'gold' : ''}">${G.rows.length}명</span></h3>
+    ${G.rows.length ? `<p class="small muted" style="margin:0 0 6px">관찰일지·천사 칭찬·하루 기록처럼 글로 남긴 것만 셌습니다. 우리 반은 보통 한 학생에 ${G.median}개입니다. 지금 한두 줄 적어 두면 학기 말 평어가 쉬워집니다.</p>
+    <div style="overflow:auto"><table class="t"><thead><tr><th>학생</th><th>까닭</th><th>관찰</th><th>칭찬</th><th>하루 기록</th><th>마지막 기록</th></tr></thead><tbody>${G.rows.map(r => `<tr><td><a href="#year/record/${encodeURIComponent(r.st.id)}">${r.st.no}. ${esc(r.st.name)}</a></td><td><span class="tag ${GAP_WHY[r.why][0]}">${GAP_WHY[r.why][1]}</span></td><td>${r.obs}</td><td>${r.angel}</td><td>${r.daily}</td><td>${r.last ? Number(r.last.slice(5, 7)) + '월 ' + Number(r.last.slice(8)) + '일' : '-'}</td></tr>`).join('')}</tbody></table></div>
+    <div class="row" style="margin-top:10px"><a class="btn sm pri" style="text-decoration:none" href="#daily/day">하루 기록에 적기</a></div>` : '<p class="small muted" style="margin:0">모든 학생에게 기록이 고르게 쌓여 있습니다.</p>'}${note}</div>`;
+}
 
 /* ================= 🏠 한눈에 보기 ================= */
 function vHome(el) {
@@ -342,6 +364,7 @@ function vHome(el) {
     ${src('pf', '📁 포트폴리오', M.pf ? '수업 ' + M.pf.classes.length + '개 · 작품 ' + M.pf.works.length + '개' : '')}
     <p class="small muted" style="margin:8px 0 0">통합앱은 세 앱의 자료를 <b>읽기만</b> 합니다. 원래 앱의 자료는 바뀌지 않습니다. 통합앱에서 만든 평어는 따로 저장됩니다.</p>
   </div>
+  ${gapCard()}
   ${(() => { const ch = FL.changes(), ks = Object.keys(ch); return `<div class="card"><h3>자료 변화 <span class="tag ${ks.length ? 'gold' : ''}">${ks.reduce((a, k) => a + FL.changeCount(ch[k]), 0)}</span></h3>${ks.length ? '<p class="small muted" style="margin:0 0 6px">지난번 확인한 뒤 다른 앱에서 바뀐 자료입니다.</p>' + ks.map(k => { const s = FL.srcById(k), a = FL.APPS.find(x => x.k === s.app); return `<div class="small">${a.icon} ${a.name} › ${esc(s.menu)} — ${ch[k].add.length ? '새로 ' + ch[k].add.length + ' ' : ''}${ch[k].chg.length ? '바뀜 ' + ch[k].chg.length + ' ' : ''}${ch[k].del.length ? '없어짐 ' + ch[k].del.length : ''}</div>`; }).join('') : '<p class="small muted" style="margin:0">지난번 확인한 뒤 바뀐 자료가 없습니다.</p>'}<div class="row" style="margin-top:8px"><a class="btn sm" href="#base/flow">자료 연결 지도 보기</a></div></div>`; })()}
   <div class="card"><h3>연말 종합 순서 안내</h3>
     <ol style="margin:0;padding-left:20px;line-height:1.9">
@@ -519,10 +542,8 @@ function vSettings(el) {
     const newYear = Number($('sYear').value) || M.year;
     Object.assign(S, { year: newYear, start: $('sStart').value, end: $('sEnd').value, apiKey: $('sKey').value.trim(), aiMode: $('sMode').value, models: $('sModels').value.trim(), forbidden: $('sForbid').value, tone_haeng: $('tHaeng').value, tone_chang: $('tChang').value, tone_subj: $('tSubj').value, limits: {} });
     if (newYear !== M.year) { S.start = ''; S.end = ''; }
-    if (newYear !== M.homeYear) S.diaryGate = { year: newYear, state: 'open' }; // 새 학년도: 원다이어리 명부를 바로 받기 시작
     el.querySelectorAll('[data-lim]').forEach(i => { S.limits[i.dataset.lim] = Number(i.value) || AI.DEFAULT_LIMITS[i.dataset.lim]; });
-    await saveSettings();
-    if (newYear !== M.year || newYear !== M.homeYear) { M.year = newYear; M.homeYear = newYear; await loadYear(); await rosterFlow(); }
+    await moveYear(newYear);
     render();
   };
 }
@@ -1586,6 +1607,7 @@ function yClose(el) {
   <div class="card"><h3>내려받기</h3><div class="row">
     <button class="btn pri" id="finXl" title="행발·창체·교과 최종 평어를 엑셀 하나로. 영역별 시트에 번호 순으로 있어 나이스에 차례로 복사해 붙이기 좋습니다">📗 최종 평어 엑셀 (나이스 입력용)</button><button class="btn" id="allCsv">모든 평어 CSV</button><button class="btn" id="bk">전체 백업 (JSON)</button><button class="btn" id="bkYear" title="확정한 평어를 문장 은행에 쌓아 내년 평어의 예시로 씁니다">올해 확정 평어를 문장 은행에 쌓기</button></div>
     <p class="small muted">백업 파일에는 학생 기록이 들어 있습니다. 선생님 컴퓨터나 개인 드라이브에만 보관하고 GitHub·공유 폴더에는 올리지 마세요.</p></div>
+  <div class="note green" style="margin-bottom:10px">🧪 <b>2월 전환 연습</b> — 학년도 마감부터 새 명부 보내기까지 가짜 자료로 눌러 볼 수 있습니다. 실제 자료는 바뀌지 않습니다. <a href="?demo=1&practice=1#practice" target="_blank">연습 시작하기</a></div>
   <div class="note">📌 <b>연말 마감 계획</b> — 학부모용 PDF를 보내고 백업을 받은 뒤, 포트폴리오 사진을 비우면 다음 해에도 Firebase 무료 범위 안에서 쓸 수 있습니다. 사진 비우기는 되돌릴 수 없어 선생님 확인을 받은 뒤 따로 만들 예정입니다.</div>`;
   $('akGo').onclick = async () => {
     const kinds = { subj: $('akSubj').checked, chang: $('akChang').checked, haeng: $('akHaeng').checked };
@@ -1993,6 +2015,37 @@ function downloadCsv(name, rows) {
   download(name, '﻿' + rows.map(r => r.map(q).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
 }
 
+/* ================= 🧪 2월 전환 연습 (가짜 자료) =================
+ * 실제와 같은 함수(moveYear · sendNewRoster · rosterFlow)를 체험 자료로 돌림. 다른 앱에서 누를 버튼만 흉내 냄 */
+const PRAC = { step: 0, y0: 0, names: ['나은별', '도하준', '문지안', '배수호', '신유나', '오로운'] };
+const PRAC_STEPS = () => [
+  ['칭찬밭에서 [학년도 마감]', '칭찬밭 → 설정 → [학년도 마감]을 누릅니다. 기록이 보관함과 컴퓨터 파일로 백업되고, 새 명부를 기다리는 상태가 됩니다.', '칭찬밭 마감하기', () => { M.praise.link = { state: 'waiting', closedLabel: PRAC.y0 + '학년도' }; }],
+  ['포트폴리오에서 [학년도 마감]', '포트폴리오 → 설정 → 백업에서 [학년도 마감]을 누릅니다. 백업 파일을 받은 뒤 새 명부를 기다립니다.', '포트폴리오 마감하기', () => { M.pf.rosterMeta = { state: 'waiting', closedLabel: PRAC.y0 + '학년도' }; }],
+  ['통합앱에서 [원다이어리 마감]', '통합앱 → 기초데이터 → 학생 명부의 명부 흐름에서 [원다이어리 마감 (받기 닫기)]를 누릅니다. 이제 원다이어리 명부를 새로 써도 올해 명부가 바뀌지 않습니다.', '원다이어리 마감하기', async () => { M.settings.diaryGate = { year: M.year, state: 'closed' }; await store.set('tm/settings', M.settings); }],
+  ['원다이어리에 새 반 명부 쓰기', '2월에 새 반이 정해지면 원다이어리 학생명부를 새 학생으로 바꿉니다. 통합앱의 올해 명부는 그대로인 것을 아래 표에서 확인하세요.', '새 반 명부 쓰기', async () => { M.diary.sheets['학생명부'] = [['학년', '반', '번호', '이름', '성별']].concat(PRAC.names.map((n, i) => [4, 1, i + 1, n, i % 2 ? '남' : '여'])); await rosterFlow(); }],
+  ['통합앱 학년도를 새 해로 바꾸기', '통합앱 → 기초데이터 → 연결 · 설정에서 학년도를 ' + (PRAC.y0 + 1) + '로 바꾸고 [설정 저장]을 누릅니다. 원다이어리의 새 명부를 저절로 받습니다.', (PRAC.y0 + 1) + '학년도로 바꾸기', () => moveYear(PRAC.y0 + 1)],
+  ['칭찬밭에 [새 명부 보내기]', '통합앱 명부 흐름에서 칭찬밭 줄의 [새 명부 보내기]를 누릅니다. 실제로는 그다음 칭찬밭을 한 번 열어야(새로고침) 새 학생이 들어갑니다.', '칭찬밭에 보내기', () => sendNewRoster('praise')],
+  ['포트폴리오에 [새 명부 보내기]', '같은 곳에서 포트폴리오 줄의 [새 명부 보내기]를 누릅니다. 지난 수업에 들어 있던 명부는 그대로 남습니다.', '포트폴리오에 보내기', () => sendNewRoster('pf')]
+];
+const pracDone = () => [appLinkState('praise') !== 'open' || PRAC.step > 5, appLinkState('pf') !== 'open' || PRAC.step > 6, PRAC.step > 2, PRAC.step > 3, M.year > PRAC.y0, PRAC.step > 5 && appLinkState('praise') === 'open', PRAC.step > 6 && appLinkState('pf') === 'open'];
+function vPractice(el) {
+  if (!params.has('practice')) { head(el, '2월 전환 연습'); el.insertAdjacentHTML('beforeend', '<div class="card"><p style="margin-top:0">학년도 마감과 새 명부 보내기를 가짜 자료로 연습합니다. 실제 자료는 바뀌지 않습니다.</p><a class="btn pri" style="text-decoration:none" href="?demo=1&practice=1#practice">연습 시작하기</a></div>'); return; }
+  if (!PRAC.y0) PRAC.y0 = M.year;
+  const S = PRAC_STEPS(), k = PRAC.step, col = app => { const l = app ? FL.appRoster(app) : M.roster; return l.map(x => x.no + '. ' + x.name); };
+  const same = l => l.length === PRAC.names.length && PRAC.names.every((n, i) => l[i] === (i + 1) + '. ' + n);
+  const stat = { diary: gateState() === 'closed' ? '받기 닫힘' : '', '': M.year + '학년도', praise: { waiting: '마감됨', open: '사용 중', incoming: '보냄' }[appLinkState('praise')], pf: { waiting: '마감됨', open: '사용 중' }[appLinkState('pf')] };
+  head(el, '2월 전환 연습', '가짜 학생으로 하는 연습입니다. 실제 자료는 바뀌지 않습니다.', '<button class="btn" id="prReset">처음부터 다시</button>');
+  el.insertAdjacentHTML('beforeend', `<div class="grid g2" style="align-items:start"><div class="card"><h3>순서 <span class="tag">${Math.min(k, S.length)}/${S.length}</span></h3><ol id="prSteps" style="margin:0;padding-left:22px">${S.map((s, i) => `<li style="margin:10px 0;${i > k ? 'opacity:.45' : ''}"><b>${i < k ? '✅ ' : ''}${esc(s[0])}</b>${i <= k ? '<div class="small muted">' + esc(s[1]) + '</div>' : ''}${i === k ? '<button class="btn pri sm" id="prGo" style="margin-top:6px">연습: ' + esc(s[2]) + '</button>' : ''}</li>`).join('')}</ol>
+    ${k >= S.length ? `<div class="note ${['diary', '', 'praise', 'pf'].every(x => same(col(x))) ? 'green' : 'red'}" id="prEnd">${['diary', '', 'praise', 'pf'].every(x => same(col(x))) ? '🎉 <b>전환이 끝났습니다.</b> 네 곳의 명부가 모두 새 반으로 같습니다. 이제 통합앱 명부를 고치면 칭찬밭·포트폴리오에 저절로 들어갑니다.' : '네 곳의 명부가 서로 다릅니다. [처음부터 다시]를 눌러 주세요.'}</div>` : ''}</div>
+    <div class="card"><h3>지금 네 앱의 명부</h3><div style="overflow:auto"><table class="t"><thead><tr>${[['diary', '원다이어리'], ['', '통합앱'], ['praise', '칭찬밭'], ['pf', '포트폴리오']].map(x => '<th>' + x[1] + (stat[x[0]] ? '<br><span class="tag ' + (/마감|닫힘/.test(stat[x[0]]) ? 'warn' : '') + '">' + stat[x[0]] + '</span>' : '') + '</th>').join('')}</tr></thead><tbody><tr>${['diary', '', 'praise', 'pf'].map(x => '<td style="white-space:nowrap' + (same(col(x)) ? ';color:var(--brand);font-weight:600' : '') + '">' + col(x).map(esc).join('<br>') + '</td>').join('')}</tr></tbody></table></div><p class="small muted" style="margin:8px 0 0">초록색 굵은 글씨가 새 반 명부입니다.</p></div></div>`);
+  $('prReset').onclick = () => location.reload();
+  if ($('prGo')) $('prGo').onclick = async () => {
+    $('prGo').disabled = true;
+    try { PRAC.step = k + 1; await S[k][3](); if (!pracDone()[k]) PRAC.step = k; } catch (e) { PRAC.step = k; toast('연습 중 오류: ' + e.message, 6000); }
+    render();
+  };
+}
+
 /* ================= 자료 연결 지도 ================= */
 function vFlow(el) {
   head(el, '자료 연결 지도', '다른 앱의 어느 메뉴 자료가 통합앱의 어느 메뉴에 쓰이는지 보여 줍니다. 체크를 풀면 그 연결로는 자료를 가져오지 않습니다.',
@@ -2078,7 +2131,8 @@ function rosterFlowHtml() {
   };
   return `<div class="card" id="rflow"><h3>명부 흐름 (원다이어리 → 통합앱 → 칭찬밭 · 포트폴리오)</h3>
     <p class="small muted" style="margin:0 0 6px">명부는 <b>원다이어리</b>에서 쓰고, 통합앱이 받아서 칭찬밭 · 포트폴리오에 나눠 줍니다. 학년도 끝: 칭찬밭 · 포트폴리오에서 <b>[학년도 마감]</b>(자동 백업) · 여기서 <b>원다이어리 마감</b> → 2월: 원다이어리 새 명부 작성 → <a href="#base/settings">연결 · 설정</a>에서 학년도를 새 해로 바꾸기(받기가 저절로 열림) → 여기서 <b>[새 명부 보내기]</b>. 자동으로 보낼 때 학생 <b>지우기</b>는 하지 않습니다(아래에서 직접).</p>
-    ${diaryRow}${appRow('praise', '🌱')}${appRow('pf', '📁')}</div>`;
+    ${diaryRow}${appRow('praise', '🌱')}${appRow('pf', '📁')}
+    ${params.has('practice') ? '' : '<p class="small" style="margin:8px 0 0">🧪 처음이면 <a href="?demo=1&practice=1#practice" target="_blank">가짜 자료로 2월 전환 연습하기</a></p>'}</div>`;
 }
 function bindRosterFlow(el) {
   el.querySelectorAll('[data-gate]').forEach(b => b.onclick = async () => {
